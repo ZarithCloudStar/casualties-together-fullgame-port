@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -40,7 +40,10 @@ int players = 0;
 foreach (KeyValuePair<Body, ScavPlayer> pair in ScavPlayer.BodyToPlayerDict) {
 if (pair.Value == null)
 continue;
-Mark(table, world, pair.Value.pos);
+// anchor on the client-reported position so a far player's window stays
+// stamped even when the server copy's transform lags the client.
+Vector2 anchor = pair.Value.ServerPlayerState?.last_client_position ?? pair.Value.pos;
+Mark(table, world, anchor);
 players++;
 }
 // menu or a tick with no bodies yet. stamp the camera so the local world still simulates.

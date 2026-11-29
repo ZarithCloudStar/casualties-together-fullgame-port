@@ -1258,7 +1258,11 @@ return building_dmg;
             if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(plr.body.transform.position, $"S: PlayerBodyAttack {clientId} to didhit:{didhit}  unarmed:{unarmed} hitobj:{hitobj}");
 
             SyncInfo tool_si;
-            if (!unarmed && NetObjectRegistry.TryGetSyncInfo(attackitem_syncid, out tool_si) && tool_si?.item is Item tool && tool != null && CombatStuff.ItemIsUsedForAttacking(tool) && ItemSync.CheckIfBodyReachThisItem(tool_si, plr.body, 20, true)) {
+            if (!unarmed && NetObjectRegistry.TryGetSyncInfo(attackitem_syncid, out tool_si) && tool_si?.item is Item tool && tool != null && CombatStuff.ItemIsUsedForAttacking(tool)
+                && (ItemSync.CheckIfBodyReachThisItem(tool_si, plr.body, 20, true)
+                    // far clients: the server copy can lag the client's real spot. the swing
+                    // position is client-reported and always near the held tool, so accept it too.
+                    || (tool_si.go != null && KM.DistanceCheck(limb1pos, (Vector2)tool_si.go.transform.position, 20f)))) {
 #if DEBUG
                 log.l($"actually using a tool, ok?  {tool_si}  ");
 #endif
