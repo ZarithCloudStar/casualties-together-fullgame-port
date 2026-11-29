@@ -1,4 +1,4 @@
-using CasualtiesTogetherUtils;
+﻿using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteNetLib;
 using System;
@@ -109,7 +109,7 @@ dislocationTimer = 0;
 dislocationTimer = limb.dislocationTimer;
 }
 infectionAmount = limb.infectionAmount;
-bleedAmount = limb.bleedAmount;
+bleedAmount = limb.dismembered ? 0f : limb.bleedAmount; // a missing limb cannot bleed
 pain = limb.pain;
 disinfectionTime = (ushort)Mathf.Clamp(limb.disinfectionTime, 0, ushort.MaxValue);
 
@@ -277,7 +277,7 @@ limb.boneHealTimer = boneHealTimer;
 }
 limb.dislocationTimer = dislocationTimer;
 limb.infectionAmount = infectionAmount;
-limb.bleedAmount = bleedAmount;
+limb.bleedAmount = dismembered ? 0f : bleedAmount; // a missing limb cannot bleed
 limb.pain = pain;
 limb.disinfectionTime = disinfectionTime;
 limb.bandageSlowAmount = bandageSlowAmount;

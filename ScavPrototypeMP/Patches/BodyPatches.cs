@@ -1,4 +1,4 @@
-using CasualtiesTogetherUtils;
+﻿using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteEntitySystem;
 using LiteNetLib;
@@ -837,7 +837,8 @@ public static class YOU_SHOULD_KILL_YOURSELF_NOOOW {
 
         if (isSelfharm) {
             //OG: SelfHarmer.SelfHarm V5t5
-            limb ??= body.limbs[Random.Range(1, body.limbs.Length)];
+            var candidates = body.limbs.Where(x => x != null && !x.dismembered).ToList();
+            limb ??= (candidates.Count > 0 ? candidates[Random.Range(0, candidates.Count)] : body.limbs[1]);
             limb.muscleHealth -= 13f;
             limb.skinHealth -= 35f;
             limb.bleedAmount += Random.Range(6f, 10f);
