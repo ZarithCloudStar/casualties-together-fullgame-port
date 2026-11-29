@@ -6,11 +6,11 @@
 > 修改版作者：bilibili 星云Zarith  
 > 许可证：LGPL-2.1
 
-当前正式版移植协议：`V1.0.2_MPv5.5.4-cu-port-fix8-gce6`。所有玩家须更新至 `5.5.4-cu-port-bugfix8-gce6`，与旧版本不兼容。
+当前正式版移植协议：`V1.0.2_MPv5.5.4-cu-port-fix8-nogce`。所有玩家须更新至 `5.5.4-cu-port-bugfix8-nogce`，与旧版本不兼容。
 
-> **本分支 = 回退分支**：以 `5.5.4-cu-port-bugfix7`（跟进上游 5.5.5 之前）为基线，**不含** 5.5.5 上游同步（宽 sim 窗口 / movetool / 玩家缩放 / 地图姿态锚点 / RagdollImpact / debug 地图存档 / 服务器名过滤 / 5.5.5 本地化合并等）。
-> 保留跟进之后的**非上游改动**：GCE 桥接 API v6（破片钩子与动态槽位 / 快捷存取容器与手势钩子 / 字节状态通道与物品查找 / GCEModules 主机同步 / IsRunning）、低帧率物体写回、密码行 UI 修复。
-> 配套 GCE 保持不回退（standalone 0.4.0 / combined 0.3.4x 均按 v6 桥与 fix1 破片线开发），本分支补齐适配。
+> **本分支 = 回退分支（nogce）**：以 `5.5.4-cu-port-bugfix7`（跟进上游 5.5.5 之前）为基线，**不含** 5.5.5 上游同步（宽 sim 窗口 / movetool / 玩家缩放 / 地图姿态锚点 / RagdollImpact / debug 地图存档 / 服务器名过滤 / 5.5.5 本地化合并等），也**不含** GCE 适配（无桥接、无 GCE 规则行与队伍出生点字段、破片走旧五槽协议）。
+> 保留跟进之后的**非上游改动**：低帧率物体写回、密码行 UI 修复、无腿布娃娃修复。
+> 破片 wire 与 bugfix7 一致；网络版本单独命名为 fix8-nogce，混房验证后再决定是否与 fix7 对齐。
 
 游戏运行时，日志线程每 5 秒更新 `logs/crash-report-live_<pid>.zip`，包含 session、BepInEx 和 Unity 日志的末尾及说明。崩溃或强杀后直接把留下的 zip 发给作者；正常退出会自动删除。下次启动会将已退出实例的报告改名为 `crash-report_*.zip`，保留最近 5 份。报告最多缺少最后约 5 秒的日志，不包含崩溃转储，转储位置见 zip 内 README.txt。
 

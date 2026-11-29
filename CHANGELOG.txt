@@ -8,6 +8,13 @@ KNOWN ISSUES:
  
 
 
+ --- 5.5.4-cu-port-bugfix8-nogce --- 29.11.2026 --- 回退分支：无 GCE 适配 ---
+- 回退
+	同 bugfix8-gce6：以 5.5.4-cu-port-bugfix7 为基线，移除 5.5.5 上游同步，保留低帧率物体写回、密码行 UI 修复、无腿布娃娃修复。
+- 无 GCE
+	删除桥接类；移除 GCE 规则行（队伍出生点）与规则页钩子；破片走旧五槽协议；队友列表不再查询 GCE 快捷栏悬停。
+	网络版本 5.5.4-cu-port-fix8-nogce；破片 wire 与 bugfix7 一致，但先按新版本号隔离混房。
+
  --- 5.5.4-cu-port-bugfix8-gce6 --- 29.11.2026 --- 回退分支：去掉 5.5.5 上游同步、保留 GCE v6 适配 ---
 - 回退
 	以 5.5.4-cu-port-bugfix7 为基线，移除 5.5.5 上游同步（宽 sim 窗口、movetool、玩家缩放、地图姿态锚点、RagdollImpact、debug 地图存档、服务器名过滤、5.5.5 本地化合并、Steam 连接超时、timedcommand、键位恢复等）。
