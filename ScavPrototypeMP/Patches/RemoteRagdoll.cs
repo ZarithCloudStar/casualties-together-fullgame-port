@@ -15,8 +15,12 @@ internal static class Body_FixedUpdate_RemoteRagdoll {
         if (__instance.rb != null) {
             __instance.rb.gravityScale = 1f;
             __instance.lastTimeStepVelocity = __instance.rb.velocity;
+            // never auto-stand a legless body: vanilla re-ragdolls any standing
+            // body without legs every frame, so standing it here starts a
+            // stand/fall thrash loop that ends with the ragdoll flying around.
             if ((__instance.grounded || (__instance.bodyAffect != null && __instance.bodyAffect.wasWater))
-                && __instance.shock < 10f && __instance.rb.velocity.magnitude < __instance.maxSpeed * 0.1f) {
+                && __instance.shock < 10f && __instance.rb.velocity.magnitude < __instance.maxSpeed * 0.1f
+                && __instance.hasLegs) {
                 __instance.Stand(false);
             }
         }
