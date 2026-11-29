@@ -254,14 +254,6 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
             return;
         }
 
-        // the level tool is dragging this. the pose is sampled after the last
-        // physics step of the frame, so catch-up steps only mark it.
-        if (syncInfo.placeGhost.Value) {
-            visualUpdateTimer = 0;
-            MarkFrameSample();
-            return;
-        }
-
         // worn and held items follow the body. send where they are after the
         // last physics step, not the first one of a catch-up frame.
         if (HeldByBody()) {
