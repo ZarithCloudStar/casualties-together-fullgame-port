@@ -148,8 +148,6 @@ public bool AllowSpectatorFreecam = true;
 public bool AllowPush = true;
 
 public bool AlwaysAllowCarry = false;
-// a ragdolled player who runs into someone shares speed like a catch, in every direction, and can smash them.
-public bool RagdollImpact = false;
 public bool AllowPiggyback => PiggybackMaxStack > 0;
 [MultiplayerRuleByte(254, "")]
 #if RELEASE
@@ -185,20 +183,12 @@ public bool CharacterYapPublic = true; // broadcast whatever the character is fe
 
 
 public bool Teams = false;
-// Synced owner flag for GCE's first-layer team spawn behavior. Together only
-// carries the value; GCE implements the sites and teleports.
-public bool TeamSpawnPositions = false;
-// GCE module mask: bit 7 = master switch, bits 0..6 = ModuleManager.All index.
-public byte GCEModules = 0;
 public bool PVP = false;
 public bool PVPCombatDismember = true;
 public float PVPMoodDebuff = 0.5f;
 public float PVPDamageMultiplier = 1f;
 
 public bool LateJoinAllowed = true;
-// Steam's unset connect timeout is 10s. Hosts raise this when a join dies before the handshake finishes.
-[MultiplayerRuleFloat(5, 120, "s")]
-public float LobbyTimeoutSeconds = 10f;
 public bool LateJoinSpectate = false;
 public bool SpawnOnPlayer = true;
 

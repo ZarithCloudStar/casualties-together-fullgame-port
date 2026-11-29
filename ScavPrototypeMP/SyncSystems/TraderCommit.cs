@@ -467,6 +467,9 @@ internal static class TraderCommit {
         }
         // first trade must lock first-impression. otherwise the host walking up later MeetPlayer-wipes live rep.
         TraderScript_MeetPlayer_MultiplayerPatch.EnsureFirstMeet(trader, actor);
+#if FULLGAME
+        float reputationBefore = trader.reputation;
+#endif
         trader.startedConvo = true;
         TrackerTrader tt = trader.GetOrAddComponent<TrackerTrader>();
         Body previous = tt.focused_body;
@@ -521,6 +524,9 @@ internal static class TraderCommit {
                 PlayerCamera_ToggleTradeMenu_MultiplayerPatch.PerformRecruit(job.trader);
                 break;
             }
+#if FULLGAME
+            MultiplayerAchievements.TraderReputationChanged(actor, reputationBefore, trader.reputation);
+#endif
         } finally {
             Actor = null;
             Running = false;

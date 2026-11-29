@@ -1125,11 +1125,17 @@ public static class TraderScript_MeetPlayer_MultiplayerPatch {
         float hostility = 0f;
         bool freeDressing = false;
         bool any = false;
+#if FULLGAME
+        Body impressionOwner = null;
+#endif
         var plrs = ScavPlayer.GetPlayerBodiesInRadius(trader.transform.position, 16f);
         foreach (var pb in plrs) {
             if (pb?.body == null) continue;
             any = true;
             var res = MeetPlayer_CalculateFirstImpression(pb.body);
+#if FULLGAME
+            if (res.Item1 > reputation) impressionOwner = pb.body;
+#endif
             reputation = Mathf.Max(res.Item1, reputation);
             hostility = Mathf.Max(res.Item2, hostility);
             if (res.Item3) freeDressing = true;
@@ -1140,6 +1146,9 @@ public static class TraderScript_MeetPlayer_MultiplayerPatch {
             hostility = res.Item2;
             freeDressing = res.Item3;
             any = true;
+#if FULLGAME
+            impressionOwner = prefer;
+#endif
         }
         if (!any) {
             // nobody in range yet. keep Start's 100 until a real body shows up
@@ -1160,6 +1169,9 @@ public static class TraderScript_MeetPlayer_MultiplayerPatch {
         Traverse.Create(trader).Field("sitTime").SetValue(Time.time);
         trader.startedConvo = true;
         trader.standTarget = UnityEngine.Random.Range(0.9f, 1f);
+#if FULLGAME
+        MultiplayerAchievements.TraderReputationChanged(impressionOwner, 0f, reputation);
+#endif
         return true;
     }
 

@@ -33,4 +33,6 @@ internal enum PortMsgId : ushort {
     CLIENT_ModSyncStart = 285,
     CLIENT_ModSyncChunk = 286,
     CLIENT_ModSyncError = 287,
+    CLIENT_RemindReady = 288,
+    CLIENT_UnlockAchievement = 289,
 }

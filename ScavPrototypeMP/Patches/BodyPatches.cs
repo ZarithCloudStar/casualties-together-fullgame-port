@@ -1,4 +1,4 @@
-using CasualtiesTogetherUtils;
+﻿using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteEntitySystem;
 using LiteNetLib;
@@ -59,6 +59,9 @@ public static class MindwipeScript_WipeRoutine_MultiplayerPatch {
     }
 
     public static IEnumerator Copypasted_WipeRoutine(MindwipeScript __instance) {
+#if FULLGAME
+        bool startedWipe = !__instance.active;
+#endif
         yield return new WaitForSeconds(2f);
         var body = __instance.GetComponent<Body>();
         float timer = 0f;
@@ -106,6 +109,10 @@ public static class MindwipeScript_WipeRoutine_MultiplayerPatch {
             vign.AddComponent<MindwipeMPTracker>().go = vign;
         }
         __instance.active = true;
+#if FULLGAME
+        if (startedWipe)
+            MultiplayerAchievements.ServerAward(body, MPAchievement.MINDWIPE);
+#endif
     }
 
 
@@ -372,7 +379,6 @@ public static bool ShouldKeepLayerXOffset() => !Util.GameIsFull() && Multiplayer
                 if (Util.GameIsFull() && (!body.alive || !IsValidLayerSpawn(body.transform.position))) return;
 #endif
                 has_spawn_location = true;
-                MapPoses.TryApply(body);
 #if FULLGAME
                 if (Layer10Spawn.Applies) {
                     // The native finish still has to create the pod at this point.
@@ -388,10 +394,8 @@ public static bool ShouldKeepLayerXOffset() => !Util.GameIsFull() && Multiplayer
                         item.plr.ResetEntropy();
 #if FULLGAME
                         if (Util.GameIsFull()) {
-                            if (MapPoses.TryApply(item.body)) continue;
-                            Vector2 spawn = WorldSpawn.Applies(WorldGeneration.world) ? WorldSpawn.Pos : (Vector2)body.transform.position;
-                            item.plr.Server_TeleportCharacter(spawn);
-                            log.l($"[spawn] server placed player={item.plr.GetPersistentId()} layer={WorldGeneration.world.biomeDepth} at={spawn}");
+                            item.plr.Server_TeleportCharacter(body.transform.position);
+                            log.l($"[spawn] server placed player={item.plr.GetPersistentId()} layer={WorldGeneration.world.biomeDepth} at={body.transform.position}");
                             continue;
                         }
 #endif
@@ -840,7 +844,8 @@ public static class YOU_SHOULD_KILL_YOURSELF_NOOOW {
 
         if (isSelfharm) {
             //OG: SelfHarmer.SelfHarm V5t5
-            limb ??= body.limbs[Random.Range(1, body.limbs.Length)];
+            var candidates = body.limbs.Where(x => x != null && !x.dismembered).ToList();
+            limb ??= (candidates.Count > 0 ? candidates[Random.Range(0, candidates.Count)] : body.limbs[1]);
             limb.muscleHealth -= 13f;
             limb.skinHealth -= 35f;
             limb.bleedAmount += Random.Range(6f, 10f);

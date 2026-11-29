@@ -8,48 +8,23 @@ KNOWN ISSUES:
  
 
 
- --- 5.5.5-cu-port-fix1-gce-quickaccess --- 26.11.2026 --- GCE 快捷存取桥接 ---
-- 桥接
-	新增 BeginLocalContainerAction/EndLocalContainerAction 与 BeginItemGesture/EndItemGesture，供 GCE 快捷存取批量移动物品时复用现有物品同步；桥接 API 升到 v6。
-	新增 SuppressPointFinger / PointFingerKey，供 GCE 指针键为鼠标中键时在拾取范围内吞掉标点。
+ --- 5.5.4-cu-port-bugfix8-nogce --- 29.11.2026 --- 回退分支：无 GCE 适配 ---
+- 回退
+	同 bugfix8-gce6：以 5.5.4-cu-port-bugfix7 为基线，移除 5.5.5 上游同步，保留低帧率物体写回、密码行 UI 修复、无腿布娃娃修复。
+- 无 GCE
+	删除桥接类；移除 GCE 规则行（队伍出生点）与规则页钩子；破片走旧五槽协议；队友列表不再查询 GCE 快捷栏悬停。
+	网络版本 5.5.4-cu-port-fix8-nogce；破片 wire 与 bugfix7 一致，但先按新版本号隔离混房。
 
- --- 5.5.5-cu-port-fix1-shard --- 26.11.2026 --- 联机碎片兼容 ---
-- 碎片
-	未启用 GCE 模块4时恢复旧版固定 5 槽索引；启用后才走动态槽。
-	修复拖动对象失效后清空 currentlyHeld 仍读取位置的空引用。
-
- --- 5.5.5-cu-port-fix1-perf --- 26.11.2026 --- 低帧率物体写回 ---
-- 性能
-	主机低帧率时，放置预览、穿戴/手持物、刚松手或清醒刚体不再每个物理步写回。
-	同一帧多次 FixedUpdate 只标记一次，等物理步结束后统一写一帧最终姿态。
-
- --- 5.5.5-cu-port-fix1 --- 26.11.2026 --- GCE 主机设置同步 ---
-- GCE 模块开关同步
-	新增同步规则 GCEModules：主机总开关与模块 2/4 同步给客机，客机只读跟随；模块 7 快捷栏位/模块 8 批量选择为本地功能。
-	网络版本保持 5.5.5-cu-port-fix1；与旧构建不能混房。
-
- --- 5.5.5-cu-port-shard1 --- 26.11.2026 --- 破片优化同步 ---
-- 破片优化（GCE 模块4）
-	破片健康字段由 1 字节改为 int，网络版本 5.5.5-cu-port-fix1；本构建包含破片健康结构变化，联机两端必须使用本次构建。
-	碎片小游戏支持动态数量/位置；主机权威拔片与拔片流血。
-	手枪、PvP、爆炸、玻璃、注射器的破片数值改由 GCE 接管；没有 GCE 时回退原版。
-
- --- 5.5.5-cu-port --- 26.11.2026 --- 上游 5.5.5 同步 + 优化版 ---
-- 上游 5.5.5
-	名字过滤/屏蔽词、键位恢复、timedcommand 与命令安全加固
-	scatter 计数、钻探舱免修、IK/液体性能、sim 范围
-	ru-RU、新背包图标、缺失翻译合并
-- 优化版新增
-	主机可调 Steam 连接超时
-	倒地压伤（RagdollImpact，默认关）
-	movetool / 玩家缩放 / 地图姿态锚点
-	debug 地图存档（mp_debug_save）、map debug、setworldspawn
-- 兼容性
-	网络版本 5.5.5-cu-port-fix1；旧 fix7/fix8 不能混连
-- 保留
-	HostTransfer v3、皮肤协议、SP/MP 双存档、GCE API v2、离线大厅
-
-
+ --- 5.5.4-cu-port-bugfix8-gce6 --- 29.11.2026 --- 回退分支：去掉 5.5.5 上游同步、保留 GCE v6 适配 ---
+- 回退
+	以 5.5.4-cu-port-bugfix7 为基线，移除 5.5.5 上游同步（宽 sim 窗口、movetool、玩家缩放、地图姿态锚点、RagdollImpact、debug 地图存档、服务器名过滤、5.5.5 本地化合并、Steam 连接超时、timedcommand、键位恢复等）。
+	网络版本改为 5.5.4-cu-port-fix8-gce6，与 5.5.5-cu-port-fix1 及旧 fix7 构建均不能混房。
+- 保留（跟进之后的非上游改动）
+	GCE 桥接 API v6：破片钩子与动态槽位、快捷存取容器/手势钩子、字节状态通道与物品查找、GCEModules 主机同步、IsRunning。
+	低帧率物体写回：穿戴/手持、刚松手与清醒刚体改为帧末一次写回。
+	服务器列表密码行 UI 修复。
+- 适配
+	配套 GCE 不回退（standalone 0.4.0 / combined 0.3.4x）；本构建补齐 v6 桥与破片 packed-marker 线，供 GCE 模块 4/7/8 与模组同步配对。
 
  --- 5.5.4-cu-port-bugfix7 --- 25.11.2026 --- 医疗面板与装备同步修复 ---
 - 医疗面板

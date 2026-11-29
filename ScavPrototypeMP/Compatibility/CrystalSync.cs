@@ -1,4 +1,4 @@
-#if FULLGAME
+﻿#if FULLGAME
 using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteNetLib;
@@ -175,7 +175,13 @@ internal sealed class CrystalSync : MonoBehaviour {
         if (body == null || c == null) return false;
         var col = c.GetComponent<Collider2D>();
         Vector2 point = col == null ? (Vector2)c.transform.position : col.ClosestPoint(body.transform.position);
-        return KM.DistanceCheck(point, body.transform.position, 32f);
+        if (KM.DistanceCheck(point, body.transform.position, 32f)) return true;
+        // far clients: the server copy can lag the client's real spot. accept the
+        // client-reported position so a distant crystal hit still registers.
+        if (body.TryGetNetBody(out var nb) && nb.plr != null && nb.plr.ServerPlayerState?.last_client_position is Vector2 reported) {
+            return KM.DistanceCheck(point, reported, 32f);
+        }
+        return false;
     }
     [ServerReceiver((byte)NetmsgId.SERVER_CrystalContact)]
     static void ReceiveContact(knetid client, NetDataReader r) {

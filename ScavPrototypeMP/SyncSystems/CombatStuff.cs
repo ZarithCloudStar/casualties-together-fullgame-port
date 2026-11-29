@@ -1,4 +1,4 @@
-﻿using CasualtiesTogetherUtils;
+using CasualtiesTogetherUtils;
 using HarmonyLib;
 using KrokV5Optimization;
 using LiteNetLib;
@@ -11,7 +11,6 @@ using System.Reflection;
 using System.Reflection.Emit;
 using Unity.VisualScripting;
 using UnityEngine;
-using Together.Integration;
 using static GunScript;
 using Random = UnityEngine.Random;
 
@@ -409,12 +408,6 @@ public static class Body_Attack_MultiplayerPatch {
     // returns the damage dealt, kinda
     public static float DoPVPMeleeDamage(Body attacker, Limb target, AttackInfo atk, float armstrength, Item used_tool, out Vector2 knockback) {
 
-#if FULLGAME
-        if (JoinSpawnProtection.BlocksDamage(target.body)) {
-            knockback = Vector2.zero;
-            return 0f;
-        }
-#endif
         var attack_dir = KM.NormalTo(attacker.limbs[1].transform.position, attacker.targetLookPos);
 
         knockback = new Vector2(attack_dir.x, 0.4f);
@@ -1265,7 +1258,11 @@ return building_dmg;
             if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(plr.body.transform.position, $"S: PlayerBodyAttack {clientId} to didhit:{didhit}  unarmed:{unarmed} hitobj:{hitobj}");
 
             SyncInfo tool_si;
-            if (!unarmed && NetObjectRegistry.TryGetSyncInfo(attackitem_syncid, out tool_si) && tool_si?.item is Item tool && tool != null && CombatStuff.ItemIsUsedForAttacking(tool) && ItemSync.CheckIfBodyReachThisItem(tool_si, plr.body, 20, true)) {
+            if (!unarmed && NetObjectRegistry.TryGetSyncInfo(attackitem_syncid, out tool_si) && tool_si?.item is Item tool && tool != null && CombatStuff.ItemIsUsedForAttacking(tool)
+                && (ItemSync.CheckIfBodyReachThisItem(tool_si, plr.body, 20, true)
+                    // far clients: the server copy can lag the client's real spot. the swing
+                    // position is client-reported and always near the held tool, so accept it too.
+                    || (tool_si.go != null && KM.DistanceCheck(limb1pos, (Vector2)tool_si.go.transform.position, 20f)))) {
 #if DEBUG
                 log.l($"actually using a tool, ok?  {tool_si}  ");
 #endif
@@ -2107,7 +2104,7 @@ if (suicide && Net.IsServer) {
 if (!hitLimbs.Contains(npc.head)) {
 //log.l($"suicide gunshot didnt hit the head lol, forcing it. ");
 
-TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(npc.head, gst, false, GameContentExpansionBridge.ShardCatPvP);
+TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(npc.head, gst, false);
 }
 }
 
@@ -2419,9 +2416,6 @@ return true; // the og code is not gona get triggered anyway
 } else {
 body = limb.body;
 }
-#if FULLGAME
-if (JoinSpawnProtection.BlocksDamage(body)) return true;
-#endif
 limb = body.GetClosestLimb(hit2D.point); // original code does it like that, i do the same because it brings very specific results
 
 #if DEBUG
@@ -2509,7 +2503,7 @@ var hitLimbsDuplicateCount = hitLimbs.GroupBy(x => x, ReferenceEqualityComparer.
 
 Dictionary<NetBody, float> plrdamages = new();
 foreach (var limb in hitLimbs) {
-var dmg = TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(limb, gst, true, GameContentExpansionBridge.ShardCatPvP);
+var dmg = TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(limb, gst, true);
 
 if (limb.TryGetNetBody(out var nb)) {
 if (!plrdamages.ContainsKey(nb)) {
@@ -2626,12 +2620,8 @@ return damage;
 
 
 //OG: TurretScript.Shoot V5t4  the part where it applies damage to body // TODO TS IS OUTDATED  FireInfo.playerDamageMultiplier WAS ADDED, BUT IS IT USED THO?
-public static float Stolen_ShootApplyDamageLimb(Limb limb, TrackerGunScript gst, bool use_pvp_damage_model, int shardCategory = GameContentExpansionBridge.ShardCatPvP) {
-#if FULLGAME
-if (JoinSpawnProtection.BlocksDamage(limb.body)) return 0f;
-#endif
-bool gce = GameContentExpansionBridge.ShardHit != null;
-if (!gce) limb.body.adrenaline = 100f;
+public static float Stolen_ShootApplyDamageLimb(Limb limb, TrackerGunScript gst, bool use_pvp_damage_model) {
+limb.body.adrenaline = 100f;
 
 var armor = limb.GetArmorReduction();
 
@@ -2645,44 +2635,35 @@ if (use_pvp_damage_model) { // SLIGHTLY NERFED DAMAGE FOR MP FRIENDLY FIRE
 armor /= (rule_mult == 0 ? 0.00001f : rule_mult);
 
 if (rule_mult != 0) {
+limb.pain += Random.Range(50f, 70f) / armor;
+
 damage = gst.og.animalDamage / armor * 0.5f;
 
-if (!gce) {
-limb.pain += Random.Range(50f, 70f) / armor;
 limb.skinHealth -= damage;
 limb.muscleHealth -= damage;
 limb.bleedAmount += Random.Range(30f, 40f) / armor;
 limb.shrapnel = Math.Max(limb.shrapnel, Random.Range(0, (int)Mathf.Clamp(5f * rule_mult, 1, 5)));
-}
 
 limb.DamageWearables(0.8f * rule_mult);
 }
 
 } else {// ORIGINAL TURRET DAMAGE
 rule_mult = 1;
+limb.pain += Random.Range(80f, 100f) / armor;
+
 damage = Random.Range(70f, 100f) / armor; // for completeness
 
-if (!gce) {
-limb.pain += Random.Range(80f, 100f) / armor;
 limb.skinHealth -= damage;
 limb.muscleHealth -= Random.Range(70f, 100f) / armor;
 limb.bleedAmount += Random.Range(30f, 40f) / armor;
 limb.shrapnel = 5;
-}
 
 limb.DamageWearables(1f);
 }
 if (limb.isVital || limb.isHead) {
 limb.body.internalBleeding += Random.Range(18f, 22f) / armor;
 }
-// GCE owns the new bullet totals. Apply them before the native fracture/head
-// rolls so BreakBone/Dislocate can add their pain and adrenaline afterwards.
-if (gce && (use_pvp_damage_model == false || rule_mult != 0)) {
-GameContentExpansionBridge.TryShardHit(limb, shardCategory);
-}
-float breakChance = 0.3f * rule_mult;
-if (gce) breakChance /= Mathf.Max(1f, limb.GetArmorReduction());
-if (Random.Range(0f, 1f) < breakChance) {
+if (Random.Range(0f, 1f) < 0.3f * rule_mult) {
 limb.BreakBone();
 }
 if (limb.isHead) {
@@ -3151,9 +3132,6 @@ return limb;
 
 
 public static void BetterDismember(Limb limb, bool do_checks_to_not_break_the_game = true) {
-#if FULLGAME
-if (JoinSpawnProtection.BlocksDamage(limb.body)) return;
-#endif
 if (limb.dismembered) {
 return;
 }

@@ -84,9 +84,13 @@ public static class AchievementBreakSync {
 // for whoever simulates). Gate: only the local body may grant achievements.
 [HarmonyPatch(typeof(SteamManager), nameof(SteamManager.TryUnlockAchievement))]
 static class SteamManager_TryUnlockAchievement_LocalOnly_MultiplayerPatch {
-    static bool Prefix(bool force) {
+    static bool Prefix(string type, bool force) {
         if (!Net.IsRunning) {
             return true;
+        }
+        // Audited IDs require an explicit award from the authoritative event.
+        if (MultiplayerAchievements.IsRouted(type)) {
+            return MultiplayerAchievements.IsLocalAward(type);
         }
         // tutorial / scripted force unlocks stay as-written (those paths are local scenes).
         if (force) {

@@ -26,8 +26,7 @@ public static class RuleCategories {
     // Order is the order on screen. Anything a future rule adds that is not listed here lands in OtherId.
     public static readonly Category[] All = {
         new Category("lobby", "Lobby and Joining",
-            nameof(MultiplayerGameRules.PLAYER_COUNT_LIMIT), nameof(MultiplayerGameRules.LobbyTimeoutSeconds),
-            nameof(MultiplayerGameRules.LateJoinAllowed),
+            nameof(MultiplayerGameRules.PLAYER_COUNT_LIMIT), nameof(MultiplayerGameRules.LateJoinAllowed),
             nameof(MultiplayerGameRules.LateJoinSpectate), nameof(MultiplayerGameRules.SpawnOnPlayer),
             nameof(MultiplayerGameRules.UnchippedIsIndividual)),
         new Category("hud", "Nametags and HUD",
@@ -53,7 +52,6 @@ public static class RuleCategories {
             nameof(MultiplayerGameRules.AllowSpectatorFreecam)),
         new Category("coop", "Teamwork and Carrying",
             nameof(MultiplayerGameRules.AllowPush), nameof(MultiplayerGameRules.AlwaysAllowCarry),
-            nameof(MultiplayerGameRules.RagdollImpact),
             nameof(MultiplayerGameRules.PiggybackMaxStack), nameof(MultiplayerGameRules.PiggybackWeightMultiplier),
             nameof(MultiplayerGameRules.NoInventoryLock), nameof(MultiplayerGameRules.ConsentForFeeding),
             nameof(MultiplayerGameRules.MinigameMaxPlayers)),
@@ -83,14 +81,6 @@ public static class RuleCategories {
     public const string OtherId = "other";
     static readonly Category OtherCategory = new Category(OtherId, "Other");
 
-    // Rules owned by the optional Game Content Expansion plugin through its
-    // bridge. They stay in the struct (wire layout unchanged) but are not part
-    // of Together's automatic rule list; GCE draws the row itself.
-    public static readonly HashSet<string> HiddenRuleNames = new(StringComparer.Ordinal) {
-        nameof(MultiplayerGameRules.TeamSpawnPositions),
-        nameof(MultiplayerGameRules.GCEModules),
-    };
-
     // The defaults the struct's field initializers give; what a rule's reset button restores.
     static readonly MultiplayerGameRules Defaults = new MultiplayerGameRules();
 
@@ -116,7 +106,7 @@ public static class RuleCategories {
 
     // Every field appears in exactly one group: listed ones in their category, the rest under Other.
     public static List<(Category category, List<FieldInfo> fields)> Group(IEnumerable<FieldInfo> fields) {
-        var visible = fields.Where(f => !HiddenRuleNames.Contains(f.Name)).ToList();
+        var visible = fields.ToList();
         var byName = visible.ToDictionary(f => f.Name);
         var result = new List<(Category, List<FieldInfo>)>();
         var placed = new HashSet<string>();

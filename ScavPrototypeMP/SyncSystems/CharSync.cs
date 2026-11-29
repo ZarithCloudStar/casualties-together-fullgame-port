@@ -79,14 +79,17 @@ bool alreadyCarried = nb.piggybacking_on != null;
 {
 // a packet still in flight from the ground must not stand them up or clear the carry
 if (!alreadyCarried) {
-if (this.standing) {
+// a legless body can never stand: vanilla re-ragdolls it every frame, so
+// treat standing packets as lying and keep it down instead of thrashing.
+bool wantStand = this.standing && body.hasLegs;
+if (wantStand) {
 is_piggyback = false;
 body.shock = 0; // ensure that he will not get ragdolled later imidietly
 } else {
 body.shock = 100;
 }
-if (body.standing != this.standing) {
-if (this.standing) {
+if (body.standing != wantStand) {
+if (wantStand) {
 body.ForceStand(); // force Stand
 } else {
 body.Ragdoll(); //ragdoll is guranteed to work

@@ -1,4 +1,4 @@
-#if FULLGAME
+﻿#if FULLGAME
 using CasualtiesTogetherUtils;
 using HarmonyLib;
 using System.Collections.Generic;
@@ -74,7 +74,7 @@ internal static class Layer10Spawn {
             if (player.body == null || !player.body.alive || player.ServerPlayerState.spawn_placement_completed ||
                 PlayerPlacementCheckpoint.HasAppliedPose(player)) continue;
             player.ResetEntropy();
-            if (!MapPoses.TryApply(player.body)) player.Server_TeleportCharacter(safeSpawn);
+            player.Server_TeleportCharacter(safeSpawn); // MapPoses is not in this rollback; the pod-top safe spot is authoritative
         }
     }
 

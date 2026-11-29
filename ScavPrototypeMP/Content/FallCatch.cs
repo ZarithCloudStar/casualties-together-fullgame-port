@@ -79,18 +79,14 @@ namespace Together {
             if (!Net.IsRunning || !Util.IsWorldGenerated()) {
                 return;
             }
-            if (NetBody.TryGetLocalNetBody(out NetBody me) && me.body != null && me.plr != null && me.body.alive) {
-                ArmSelf(me);
-                TryBreak(me);
-                Brace(me);
-                DropLatch(me.body);
-                DropSlam(me.body);
+            if (!NetBody.TryGetLocalNetBody(out NetBody me) || me.body == null || me.plr == null || !me.body.alive) {
+                return;
             }
-            PlayerFallCrate.Tick();
-        }
-
-        internal static bool IsArmed(ushort id) {
-            return armedUntil.TryGetValue(id, out float until) && Time.time <= until;
+            ArmSelf(me);
+            TryBreak(me);
+            Brace(me);
+            DropLatch(me.body);
+            DropSlam(me.body);
         }
 
         static void ArmSelf(NetBody me) {
