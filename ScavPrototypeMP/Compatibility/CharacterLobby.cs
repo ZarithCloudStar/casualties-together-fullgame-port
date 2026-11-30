@@ -1,4 +1,4 @@
-#if FULLGAME
+﻿#if FULLGAME
 using CasualtiesTogetherUtils;
 using System.Collections;
 using System.Collections.Generic;
@@ -277,7 +277,7 @@ internal static class CharacterLobby {
     internal static int ReadySummary(out int totalGuests) {
         totalGuests = 0;
         int ready = 0;
-        if (!Util.GameIsFull() || !Net.IsServer || Util.IsInWorld()) return 0;
+        if (!Util.GameIsFull() || Util.IsInWorld()) return 0;
         foreach (var player in ScavPlayer.ClientIdToPlayerDict.Values) {
             if (player == null || player.IsHost) continue;
             totalGuests++;

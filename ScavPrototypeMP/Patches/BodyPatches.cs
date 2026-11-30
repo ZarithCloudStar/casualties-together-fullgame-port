@@ -59,6 +59,9 @@ public static class MindwipeScript_WipeRoutine_MultiplayerPatch {
     }
 
     public static IEnumerator Copypasted_WipeRoutine(MindwipeScript __instance) {
+#if FULLGAME
+        bool startedWipe = !__instance.active;
+#endif
         yield return new WaitForSeconds(2f);
         var body = __instance.GetComponent<Body>();
         float timer = 0f;
@@ -106,6 +109,10 @@ public static class MindwipeScript_WipeRoutine_MultiplayerPatch {
             vign.AddComponent<MindwipeMPTracker>().go = vign;
         }
         __instance.active = true;
+#if FULLGAME
+        if (startedWipe)
+            MultiplayerAchievements.ServerAward(body, MPAchievement.MINDWIPE);
+#endif
     }
 
 

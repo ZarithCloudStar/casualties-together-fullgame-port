@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using CasualtiesTogetherUtils;
 using HarmonyLib;
@@ -1050,6 +1050,10 @@ public static class CraftCommit {
         receipt = Store(crafts, receipt);
         // the entity destroy does not clear the copy other machines already seated from the mouth byte.
         SendSpend(receipt);
+#if FULLGAME
+        if (spawn.item != null && spawn.item.id == "titaniumslab")
+            MultiplayerAchievements.ServerAward(pb.body, MPAchievement.HEAVYMETAL);
+#endif
         return receipt;
     }
 

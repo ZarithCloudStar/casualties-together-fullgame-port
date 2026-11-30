@@ -1,4 +1,4 @@
-using CasualtiesTogetherUtils;
+﻿using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -504,6 +504,9 @@ internal static class TraderCommit {
                 if (!trader.didHug) {
                     float rep = trader.reputation;
                     trader.TryHug();
+#if FULLGAME
+                    MultiplayerAchievements.TraderReputationChanged(actor, rep, trader.reputation);
+#endif
                     // stock leaves this false on a dune success. the hug is still spent for everyone.
                     trader.didHug = true;
                     string hugSound = (trader.reputation < rep) ? "BSSwing1" : "combine";

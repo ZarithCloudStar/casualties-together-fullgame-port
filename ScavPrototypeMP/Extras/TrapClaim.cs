@@ -1,4 +1,4 @@
-using CasualtiesTogetherUtils;
+﻿using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -1685,7 +1685,12 @@ return false;
 turretNext[key] = now + 0.15f;
 if (turretNext.Count > 400)
 turretNext.Clear();
-Each(nb.body, mask, limb => TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(limb, null, false));
+Each(nb.body, mask, limb => {
+TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(limb, null, false);
+#if FULLGAME
+if (limb.isHead) MultiplayerAchievements.TrackSurvival(nb.body, MPAchievement.AINTTHATAKICKTOTHEHEAD);
+#endif
+});
 Publish(nb);
 return true;
 }
@@ -1701,7 +1706,12 @@ gun.cooldown = 6f;
 gun.didReload = false;
 PlayGun(gun);
 Relay(KindGun, id, 6f);
-Each(nb.body, mask, limb => TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(limb, null, false));
+Each(nb.body, mask, limb => {
+TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(limb, null, false);
+#if FULLGAME
+if (limb.isHead) MultiplayerAchievements.TrackSurvival(nb.body, MPAchievement.AINTTHATAKICKTOTHEHEAD);
+#endif
+});
 Publish(nb);
 return true;
 }

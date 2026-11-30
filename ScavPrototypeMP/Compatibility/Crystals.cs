@@ -1,4 +1,4 @@
-using CasualtiesTogetherUtils;
+﻿using CasualtiesTogetherUtils;
 using HarmonyLib;
 using System;
 using System.Collections.Generic;
@@ -175,6 +175,7 @@ static class CrystalEnemy_Awake_MultiplayerPatch {
     static void Postfix(CrystalEnemy __instance) {
         if (!Net.IsRunning) return;
         var bgo = __instance.GetOrAddComponent<BodyGetterOverrider>();
+        AchievementManifestationEvent.RememberSpawner(__instance);
         bgo.SetNearestBody(); // Just pick a nearest body
         CrystalSync.Get(__instance);
         __instance.GetOrAddComponent<CrystalEnemyClientVisual>();
