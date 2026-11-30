@@ -495,5 +495,11 @@
   "casualtiestogether_mod_sync_status_version": "已安裝 {0}，主機 {1}",
   "casualtiestogether_mod_sync_version_header": "版本不同：",
   "casualtiestogether_mod_sync_version_line": "- {0}：本機 {1}，主機 {2}",
-  "casualtiestogether_mod_sync_hint": "可以從主機同步缺少或版本不同的外掛；帶資源或依賴的模組可能需要手動安裝。\n選擇「無視並繼續」不會改變本機檔案。"
+  "casualtiestogether_mod_sync_hint": "可以從主機同步缺少或版本不同的外掛；帶資源或依賴的模組可能需要手動安裝。\n選擇「無視並繼續」不會改變本機檔案。",
+  "casualtiestogether_lobby_remind_ready": "提醒隊友準備",
+  "casualtiestogether_lobby_remind_ready_count": "提醒隊友準備（{0}）",
+  "casualtiestogether_lobby_remind_ready_tip": "向未準備玩家發送提醒，不發送聊天訊息。",
+  "casualtiestogether_lobby_remind_all_ready": "所有玩家都已準備。",
+  "casualtiestogether_lobby_remind_sent": "已提醒 {0} 名未準備玩家。",
+  "casualtiestogether_lobby_remind_received": "房主正在等待你準備（還有 {0} 人未準備）。"
 }

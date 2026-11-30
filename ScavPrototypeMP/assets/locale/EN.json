@@ -705,5 +705,11 @@
   "casualtiestogether_mod_sync_status_version": "Installed {0}, host {1}",
   "casualtiestogether_mod_sync_version_header": "Version differs:",
   "casualtiestogether_mod_sync_version_line": "- {0}: local {1}, host {2}",
-  "casualtiestogether_mod_sync_hint": "You can sync missing or different-version plugins from the host; mods with assets or dependencies may still need a manual install.\n\"Ignore and continue\" does not change local files."
+  "casualtiestogether_mod_sync_hint": "You can sync missing or different-version plugins from the host; mods with assets or dependencies may still need a manual install.\n\"Ignore and continue\" does not change local files.",
+  "casualtiestogether_lobby_remind_ready": "Remind unready players",
+  "casualtiestogether_lobby_remind_ready_count": "Remind unready players ({0})",
+  "casualtiestogether_lobby_remind_ready_tip": "Send a reminder to unready players without posting in chat.",
+  "casualtiestogether_lobby_remind_all_ready": "All players are ready.",
+  "casualtiestogether_lobby_remind_sent": "Reminded {0} unready player(s).",
+  "casualtiestogether_lobby_remind_received": "The host is waiting for you to ready up ({0} unready)."
 }

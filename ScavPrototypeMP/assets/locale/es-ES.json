@@ -571,5 +571,11 @@
   "casualtiestogether_mod_sync_status_version": "Instalado {0}, anfitrión {1}",
   "casualtiestogether_mod_sync_version_header": "Versión diferente:",
   "casualtiestogether_mod_sync_version_line": "- {0}: local {1}, anfitrión {2}",
-  "casualtiestogether_mod_sync_hint": "Puedes sincronizar plugins faltantes o con versión distinta desde el anfitrión; los mods con recursos o dependencias pueden requerir instalación manual.\n\"Ignorar y continuar\" no cambia los archivos locales."
+  "casualtiestogether_mod_sync_hint": "Puedes sincronizar plugins faltantes o con versión distinta desde el anfitrión; los mods con recursos o dependencias pueden requerir instalación manual.\n\"Ignorar y continuar\" no cambia los archivos locales.",
+  "casualtiestogether_lobby_remind_ready": "Recordar a los jugadores no listos",
+  "casualtiestogether_lobby_remind_ready_count": "Recordar a los jugadores no listos ({0})",
+  "casualtiestogether_lobby_remind_ready_tip": "Envía un recordatorio a los jugadores no listos sin publicar en el chat.",
+  "casualtiestogether_lobby_remind_all_ready": "Todos los jugadores están listos.",
+  "casualtiestogether_lobby_remind_sent": "Se recordó a {0} jugador(es) no listo(s).",
+  "casualtiestogether_lobby_remind_received": "El anfitrión está esperando que te prepares ({0} sin preparar)."
 }

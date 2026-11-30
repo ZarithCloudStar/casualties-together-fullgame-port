@@ -6,7 +6,7 @@
 > 修改版作者：bilibili 星云Zarith  
 > 许可证：LGPL-2.1
 
-当前正式版移植协议：`V1.0.2_MPv5.5.4-cu-port-fix8-nogce`。所有玩家须更新至 `5.5.4-cu-port-bugfix8-nogce`，与旧版本不兼容。
+当前正式版移植协议：`V1.0.2_MPv5.5.5-cu-port-fix8-nogce`。所有玩家须更新至 `5.5.5-cu-port-bugfix8-nogce`，与旧版本不兼容。
 
 > **本分支 = 回退分支（nogce）**：以 `5.5.4-cu-port-bugfix7`（跟进上游 5.5.5 之前）为基线，**不含** 5.5.5 上游同步（宽 sim 窗口 / movetool / 玩家缩放 / 地图姿态锚点 / RagdollImpact / debug 地图存档 / 服务器名过滤 / 5.5.5 本地化合并等），也**不含** GCE 适配（无桥接、无 GCE 规则行与队伍出生点字段、破片走旧五槽协议）。
 > 保留跟进之后的**非上游改动**：低帧率物体写回、密码行 UI 修复、无腿布娃娃修复。

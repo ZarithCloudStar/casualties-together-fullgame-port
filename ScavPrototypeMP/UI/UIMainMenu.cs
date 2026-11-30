@@ -1331,6 +1331,7 @@ GUILayout.Space(15 * GetMenuUIScale());
 if (Util.GameIsFull()) {
 LobbyCharacterPanel.DrawModMenuButton(bigheight);
 LobbyReadyUI.DrawHostStartButtons(bigheight);
+LobbyReadyUI.DrawHostRemindButton(bigheight);
 LobbyReadyUI.DrawClientReadyButton(bigheight);
 SaveCurrentLayerExit.DrawButton(bigheight);
 SandboxMode.DrawButton(bigheight);

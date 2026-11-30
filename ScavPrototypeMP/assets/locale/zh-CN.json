@@ -760,5 +760,11 @@
   "casualtiestogether_mod_sync_status_version": "已安装 {0}，主机 {1}",
   "casualtiestogether_mod_sync_version_header": "版本不同：",
   "casualtiestogether_mod_sync_version_line": "- {0}：本机 {1}，主机 {2}",
-  "casualtiestogether_mod_sync_hint": "可以从主机同步缺失或版本不同的插件；带资源或依赖的模组可能需要手动安装。\n选择「无视并继续」不会改变本机文件。"
+  "casualtiestogether_mod_sync_hint": "可以从主机同步缺失或版本不同的插件；带资源或依赖的模组可能需要手动安装。\n选择「无视并继续」不会改变本机文件。",
+  "casualtiestogether_lobby_remind_ready": "提醒队友准备",
+  "casualtiestogether_lobby_remind_ready_count": "提醒队友准备（{0}）",
+  "casualtiestogether_lobby_remind_ready_tip": "向未准备玩家发送提醒，不发送聊天消息。",
+  "casualtiestogether_lobby_remind_all_ready": "所有玩家都已准备。",
+  "casualtiestogether_lobby_remind_sent": "已提醒 {0} 名未准备玩家。",
+  "casualtiestogether_lobby_remind_received": "房主正在等待你准备（还有 {0} 人未准备）。"
 }
