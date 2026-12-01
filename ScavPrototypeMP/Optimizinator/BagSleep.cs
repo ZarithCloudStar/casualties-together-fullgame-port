@@ -110,7 +110,7 @@ public static class BagSleep
 				DropAt(i);
 				continue;
 			}
-			if (HeldOpen(box) || Breaking(box) || MoveCommit.Busy(item) || KeepLit(item, box) || KeepAudible(item))
+			if (HeldOpen(box) || Breaking(box) || MoveCommit.Busy(item) || KeepLit(item, box) || KeepAudible(item) || Using(item))
 			{
 				Wake(item);
 				continue;
@@ -183,7 +183,7 @@ public static class BagSleep
 				continue;
 			Track(child);
 			// a move still in flight has to stay on. sleeping it here dropped the seat and left the bag icon behind.
-			if (MoveCommit.Busy(child) || KeepLit(child, box) || KeepAudible(child))
+			if (MoveCommit.Busy(child) || KeepLit(child, box) || KeepAudible(child) || Using(child))
 			{
 				Wake(child);
 				continue;
@@ -286,7 +286,7 @@ public static class BagSleep
 		Item item = go.GetComponent<Item>();
 		if (item == null)
 			return false;
-		if (HeldOpen(box) || Breaking(box) || MoveCommit.Busy(item) || KeepLit(item, box) || WornShow(box))
+		if (HeldOpen(box) || Breaking(box) || MoveCommit.Busy(item) || KeepLit(item, box) || WornShow(box) || Using(item))
 			return false;
 		return true;
 	}
@@ -327,6 +327,18 @@ public static class BagSleep
 		if (parent == null)
 			return false;
 		return parent.TryGetComponent(out box);
+	}
+
+	// The medical/exercise minigame can keep using an item while its bag stays
+	// closed. Sleeping it stops Item.Update, so a destroyAtZeroCondition item
+	// never dies and the minigame never sees it disappear; waking it restores
+	// the vanilla "breaks as soon as it is used up" behaviour.
+	static bool Using(Item item)
+	{
+		if (item == null)
+			return false;
+		MinigameBase minigame = MinigameBase.main;
+		return minigame != null && minigame.currentMinigame != null && minigame.currentItem == item;
 	}
 
 	static bool HeldOpen(Container box)
