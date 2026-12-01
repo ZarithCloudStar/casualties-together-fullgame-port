@@ -34,6 +34,9 @@ public static class BuildingEntityGetters {
     }
 
     public static void SetHealth(this BuildingEntity b, float value, bool checkDamage = true) {
+        // Health is never negative; death/indestructible is tracked by CheckDamage.
+        // The client condition path passes checkDamage:false, so floor it here too.
+        if (value < 0f) value = 0f;
         _fieldHealth.SetValue(b, value);
         if (checkDamage && _methodCheckDamage != null) {
             _methodCheckDamage.Invoke(b, new object[0]);

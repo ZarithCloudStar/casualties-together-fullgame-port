@@ -245,7 +245,7 @@ internal static class BackgroundSnapshot {
             throw new InvalidDataException("Background world transform failed verification.");
         var building = go.GetComponent<BuildingEntity>();
         building.id = record.template;
-        AccessTools.Field(typeof(BuildingEntity), "_health").SetValue(building, record.health);
+        AccessTools.Field(typeof(BuildingEntity), "_health").SetValue(building, Mathf.Max(0f, record.health));
         var tracker = go.GetComponent<TrackerBuildingEntityBackgroundified>() ?? go.AddComponent<TrackerBuildingEntityBackgroundified>();
         tracker.is_a_background_tilemap = true;
         tracker.is_backgroundified = record.backgroundified;

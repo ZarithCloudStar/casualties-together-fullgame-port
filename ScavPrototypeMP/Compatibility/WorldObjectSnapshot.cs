@@ -511,7 +511,7 @@ internal static class WorldObjectSnapshot {
             item.condition = record.condition; item.favourited = record.favourited; item.label = record.label; item.colorSwatch = record.swatch;
             item.wetTime = Time.time - record.wetAge;
         } else if (go.TryGetComponent<BuildingEntity>(out var building)) {
-            AccessTools.Field(typeof(BuildingEntity), "_health").SetValue(building, record.condition);
+            AccessTools.Field(typeof(BuildingEntity), "_health").SetValue(building, Mathf.Max(0f, record.condition));
             if (record.seating != null) {
                 building.blockPlacedOn = new Vector2Int(record.seating[0], record.seating[1]);
                 var world = WorldGeneration.world;

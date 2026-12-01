@@ -2574,7 +2574,7 @@ foreach (var building in hitBuildings) {
 var target = building.building;
 if (target == null) continue;
 bool hostCombat = ScavMPBuildingSynchronizer.NeedsHostCombat(target);
-if (hostCombat && (!Net.IsServer || target.cantHit || target.GetHealth() < 0.5f)) continue;
+if (hostCombat && (!Net.IsServer || target.cantHit || (target.GetHealth() < 0.5f && !target.indestructible))) continue;
 
 var dmg = TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageBuilding(building.building, gst);
 

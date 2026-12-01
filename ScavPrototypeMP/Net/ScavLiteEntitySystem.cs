@@ -2504,9 +2504,9 @@ public class SyncInfo : PredictableEntityLogic {
 
     void UpdateBuilding() {
         var b = go.GetComponent<BuildingEntity>();
-        b.SetHealth(condition, false);
+        b.SetHealth(Mathf.Max(0f, condition), false);
         // death fx lives in Update, and the client skips that Update so the loot is not rolled twice.
-        if (Net.IsClient && b.GetHealth() < 0.5f)
+        if (Net.IsClient && b.GetHealth() < 0.5f && !b.indestructible)
             BuildingEntity_Update_MultiplayerPatch.PlayDeathOnce(b);
 
         if (building_backgroundified.Value) {
