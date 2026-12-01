@@ -2574,7 +2574,19 @@ foreach (var building in hitBuildings) {
 var target = building.building;
 if (target == null) continue;
 bool hostCombat = ScavMPBuildingSynchronizer.NeedsHostCombat(target);
-if (hostCombat && (!Net.IsServer || target.cantHit || (target.GetHealth() < 0.5f && !target.indestructible))) continue;
+if (hostCombat) {
+if (!Net.IsServer || target.cantHit) continue;
+if (target.GetHealth() < 0.5f) {
+    // A destructible building can survive at 0 after an old save or a missed
+    // destroy packet. Let vanilla CheckDamage finish the destroy/loot path
+    // instead of silently skipping it. Indestructible traps stay at 0 and
+    // intentionally keep accepting hits.
+    if (!target.indestructible) {
+        target.SetHealth(0f);
+        continue;
+    }
+}
+}
 
 var dmg = TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageBuilding(building.building, gst);
 
