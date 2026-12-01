@@ -29,7 +29,7 @@
 
 ### 游戏内容扩展与优化（GCE）
 
-本分支**不含 GCE 适配**，只提供无 GCE 的 Together 构建；GCE 单独安装也能运行。需要 GCE 配套桥接的 Together 构建不在本仓库，见 GCE 仓库的 `GCE-function` 分支：<https://github.com/Cloudawolf/->。
+本分支**不含 GCE 适配**，只提供无 GCE 的 Together 构建；GCE 单独安装也能运行。
 
 ## 安装
 
