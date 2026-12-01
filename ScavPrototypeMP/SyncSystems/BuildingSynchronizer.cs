@@ -946,7 +946,7 @@ public static class BuildingEntity_Update_MultiplayerPatch {
         // The server sends the destruction and loot; clients must not roll their own drops.
         // the skip used to drop the break particle, the dust, and AnimalDeath with them.
         if (Net.IsRunning && Net.IsClient && __instance.GetHealth() < 0.5f) {
-            // Indestructible traps (spice vines, cryo drones) stay at 0 health but
+            // Indestructible buildings (guards, scientists) stay at 0 health but
             // remain live/synced; don't paint them with the death FX.
             if (!__instance.indestructible)
                 PlayDeathOnce(__instance);
