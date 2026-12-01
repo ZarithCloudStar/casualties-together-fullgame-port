@@ -564,8 +564,20 @@ public static class Body_DoWorkout_MultiplayerPatch {
         return false;
     }
 
+    // Body.DoWorkout refuses to switch away from the current exercise (and the
+    // other preconditions below). The old patch sent the new type before that
+    // early return, so the host copy could start planks while the local body
+    // stayed in push-ups; its stamina/oxygen sync then made the rates disagree.
+    public static bool CanStartWorkout(Body body) {
+        return body != null && !body.exercising && body.rb != null
+            && body.rb.velocity.magnitude <= 1f && body.standing
+            && body.attackCooldown <= 0f && body.currentClimbable == null;
+    }
+
     public static IEnumerator Patched_DoWorkout(object instance, Body.WorkoutType type) {
         var body = (Body)instance;
+        if (!CanStartWorkout(body))
+            yield break;
 
         if (Net.IsRunning) {
             if (Util.IsBodyLocal(body) && body.TryGetNetBody(out var pb)) {
@@ -620,7 +632,7 @@ public static class Body_DoWorkout_MultiplayerPatch {
         reader.Get(out ushort yup);
         var type = (Body.WorkoutType)yup;
 
-        if (ScavPlayer.TryGetPlayerAndBodyFromClientId(clientId, out var plr, out var body) && body.conscious) {
+        if (ScavPlayer.TryGetPlayerAndBodyFromClientId(clientId, out var plr, out var body) && body.conscious && CanStartWorkout(body)) {
 
             body.StartCoroutine(body.DoWorkout(type));
 
@@ -651,7 +663,7 @@ public static class Body_DoWorkout_MultiplayerPatch {
         reader.Get(out byte yup);
         var type = (Body.WorkoutType)yup;
 
-        if (ScavPlayer.TryGetPlayerAndBodyFromClientId(who, out var plr, out var body) && !plr.IsLocal) {
+        if (ScavPlayer.TryGetPlayerAndBodyFromClientId(who, out var plr, out var body) && !plr.IsLocal && CanStartWorkout(body)) {
 
             body.StartCoroutine(body.DoWorkout(type));
 
