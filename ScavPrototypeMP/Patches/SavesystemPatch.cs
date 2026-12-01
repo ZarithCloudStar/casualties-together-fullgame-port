@@ -252,7 +252,7 @@ public static class SaveSystem_SaveGame_MultiplayerPatch {
             return;
         if (!PlayerCamera.main.body.TryGetNetBody(out NetBody nb) || nb == null || !nb.IsPlayer)
             return;
-        PlayerCheckpoint.StampCrafted(SavesystemPatch.savedatapathreplacement, nb.RecipesHasCrafterBefore);
+        PlayerCheckpoint.StampCrafted(SavesystemPatch.savedatapathreplacement, nb);
 #if FULLGAME
         EndingFlow.StampSave(SavesystemPatch.savedatapathreplacement, PlayerCamera.main.body);
 #endif

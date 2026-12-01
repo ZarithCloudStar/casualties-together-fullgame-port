@@ -1,4 +1,4 @@
-﻿using CasualtiesMultiplayerAPI;
+using CasualtiesMultiplayerAPI;
 using CasualtiesTogetherUtils;
 using K4os.Compression.LZ4;
 using LiteEntitySystem;
@@ -505,6 +505,7 @@ public static class Net {
         SessionJoinLog.Reset();
         SessionLog.Mark("network shutdown/reset");
         RecipeProgress.ResetNetwork();
+        SkillSync.Reset();
 #if FULLGAME
         if (Util.GameIsFull()) {
             ClientStartupMessages.Reset();

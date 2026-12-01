@@ -2410,6 +2410,7 @@ public static float fill_milestone_timer = SYRINGE_SEND_RATE;
 public static void Client_SendCurrentInjectedAmount(bool force_sound) {
 
 Limb limb = WaterContainerItem_Inject_MultiplayerPatch.listen_to_limb;
+if (limb == null || limb.body == null || !limb.body.TryGetNetBody(out var target) || target.syncBody == null) return;
 bool item_synced = ItemSync.TryGetSyncInfo(Minigame.game.currentItem, out SyncInfo si);
 
 if (item_synced && WaterContainerItem_Inject_MultiplayerPatch.listen_to_limb_amount > 0) {
@@ -2425,9 +2426,9 @@ NetDataWriter writer = Net.CreateWriter(NetmsgId.SERVER_SyringeMinigameInjectShi
 writer.Put(si.syncId);
 writer.Put(WaterContainerItem_Inject_MultiplayerPatch.listen_to_limb_amount);
 
-writer.Put(ScavPlayer.GetClientIdFromBody(limb.body));
+writer.Put(target.netId);
 #if FULLGAME
-if (EndingFlow.DuringEscape) log.l($"[anesth] syringe send helper={ScavPlayer.LocalPlayer.GetPersistentId()} targetBody={limb.body.GetNetBody().netId} limb={limb.name} ml={WaterContainerItem_Inject_MultiplayerPatch.listen_to_limb_amount:0.000}");
+if (EndingFlow.DuringEscape) log.l($"[anesth] syringe send helper={ScavPlayer.LocalPlayer.GetPersistentId()} targetBody={target.netId} limb={limb.name} ml={WaterContainerItem_Inject_MultiplayerPatch.listen_to_limb_amount:0.000}");
 #endif
 writer.Put((byte)Util.GetLimbIndex(limb));
 

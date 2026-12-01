@@ -2253,7 +2253,11 @@ Body body_on_cursor = targetpb.body;
 locplr.TryGetNetBody(out NetBody locpb);
 bool the_guy_is_piggybacking_or_carrying_me = targetpb.piggybacking_on == locpb || targetpb.carrying_person == locpb;
 
-if (Multiplayer.rules.AllowPush && UnityEngine.Input.GetKeyDown(KeyBinds.GetBind(CoopKeybinds.push))) {
+if (Multiplayer.rules.AllowPush && UnityEngine.Input.GetKeyDown(KeyBinds.GetBind(CoopKeybinds.push))
+#if FULLGAME
+    && !FriendThrow.OwnsPushKey()
+#endif
+) {
 if (_UpdateCheckInteractKeybinds_CheckDistNShi(targetpb)) {
 locplr.netBody.Push(targetpb);
 }

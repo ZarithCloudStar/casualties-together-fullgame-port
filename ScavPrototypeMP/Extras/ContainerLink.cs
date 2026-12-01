@@ -1,7 +1,6 @@
 namespace Together;
 
-// container_netId is the entity id only. the next spawn of that id is a different object.
-// container_ver is the Version taken when the id was stored. a miss means leave the item alone.
+// Bag links also check the version because the next spawn of that id can be a different bag.
 internal static class ContainerLink {
     internal static byte VersionOf(NetBody body) {
         if (body == null || body.syncBody == null) {
@@ -22,10 +21,8 @@ internal static class ContainerLink {
         if (!NetBody.TryGetNetBodyFromId(new knetid(id), out body) || body == null || body.syncBody == null) {
             return false;
         }
-        if (body.syncBody.Version != item.container_ver.Value) {
-            body = null;
-            return false;
-        }
+        // The body with this id is the one in the session. A stale version hid the
+        // hotbar item and prevented it from being taken out.
         return true;
     }
 

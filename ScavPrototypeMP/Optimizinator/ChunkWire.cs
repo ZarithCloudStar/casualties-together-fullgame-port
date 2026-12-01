@@ -115,7 +115,7 @@ internal static class ChunkWire
 		Type delivery = AccessTools.TypeByName("LiteNetLib.DeliveryMethod");
 		if (delivery == null)
 			return null;
-		_reliable = Enum.Parse(delivery, "ReliableUnordered");
+		_reliable = Enum.Parse(delivery, "ReliableOrdered");
 		_unreliable = Enum.Parse(delivery, "Unreliable");
 		Type idRef = playerId.GetType().MakeByRefType();
 		foreach (MethodInfo method in typeof(Net).GetMethods(BindingFlags.Public | BindingFlags.Static))

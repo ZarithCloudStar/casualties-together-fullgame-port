@@ -15,9 +15,9 @@ internal static class FixContainerInfo
 	private struct Hold
 	{
 		internal int Parent;
-		internal ushort Net;
-		internal byte Data;
-		internal byte Ver;
+		internal ushort LiveNet;
+		internal byte Live;
+		internal bool SawLive;
 		internal bool Wait;
 		internal bool Known;
 	}
@@ -64,15 +64,13 @@ internal static class FixContainerInfo
 			__state.Via = "original";
 			return true;
 		}
-		// same transform, new entity life. the cached id now belongs to whatever spawned next.
-		if (LiveParent(item, out ushort liveNet, out byte live) && (liveNet != hold.Net || live != hold.Ver))
+		// Compare live parent observations. The stored container version can differ
+		// from the live version, and the same transform can acquire a new net id.
+		if (LiveParent(item, out ushort liveNet, out byte live) && (!hold.SawLive || live != hold.Live || liveNet != hold.LiveNet))
 		{
 			__state.Via = "generation";
 			return true;
 		}
-		__instance.container_netId.Value = hold.Net;
-		__instance.container_ver.Value = hold.Ver;
-		__instance.container_data1.Value = hold.Data;
 		Hits++;
 		__state.Via = "cache";
 		return false;
@@ -81,18 +79,9 @@ internal static class FixContainerInfo
 	// stock already wrote the fields. remember them so the next unchanged parent can skip the alloc.
 	internal static void End(SyncInfo __instance, Shot __state)
 	{
-		if (__instance.item == null)
+		if (!__state.Ok || __state.Via == "cache" || __state.Via == "link")
 			return;
-		Item item = __instance.item;
-		ushort net = __instance.container_netId.Value;
-		byte data = __instance.container_data1.Value;
-		byte ver = __instance.container_ver.Value;
-		int parent = ParentId(item);
-		// container_netId 0 with a parent means the container was not registered yet. caching that leaves the client unable to parent.
-		bool wait = net == 0 && parent != 0;
-		if (Cache.Count > 20000)
-			Cache.Clear();
-		Cache[item.GetInstanceID()] = new Hold { Parent = parent, Net = net, Data = data, Ver = ver, Wait = wait, Known = true };
+		Remember(__instance.item, __instance.container_netId.Value);
 	}
 
 	// A child can keep the same parent transform during offline storage.
@@ -104,19 +93,21 @@ internal static class FixContainerInfo
 	}
 
 	// FixInvSync calls this after it stores a parent, so the next WriteContainerInfo does not rebuild the note.
-	internal static void Remember(Item item, ushort net, byte data, byte ver)
+	internal static void Remember(Item item, ushort net)
 	{
 		if (item == null)
 			return;
 		int parent = ParentId(item);
+		bool sawLive = LiveParent(item, out ushort liveNet, out byte live);
 		if (Cache.Count > 20000)
 			Cache.Clear();
 		Cache[item.GetInstanceID()] = new Hold
 		{
 			Parent = parent,
-			Net = net,
-			Data = data,
-			Ver = ver,
+			LiveNet = liveNet,
+			Live = live,
+			SawLive = sawLive,
+			// A parent with no stored id still needs to be registered.
 			Wait = net == 0 && parent != 0,
 			Known = true
 		};

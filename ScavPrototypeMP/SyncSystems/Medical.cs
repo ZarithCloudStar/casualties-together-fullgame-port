@@ -1,4 +1,4 @@
-﻿using CasualtiesTogetherUtils;
+using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteNetLib;
 using System;
@@ -864,6 +864,10 @@ body.succesfullyRolledLastStand = succesfullyRolledLastStand;
 if (mindwiped && body.mindWipe == null) {
 body.mindWipe = body.GetOrAddComponent<MindwipeScript>();
 body.mindWipe.active = true;
+// Drug-induced mindwipe sets the active flag without running WipeRoutine.
+// Clear the victim's crafted projection here as well.
+if (Net.IsClient && is_local) PlayerCheckpoint.ClearClientCrafted();
+else if (Net.IsServer && body.TryGetNetBody(out var wiped)) PlayerCheckpoint.ClearCrafted(wiped);
 } else if (!mindwiped && body.mindWipe != null) {
 UnityEngine.Object.Destroy(body.mindWipe);
 }
@@ -2791,6 +2795,7 @@ return res;
 
 
 public static void Server_SendCharacterHealth(NetBody nb, bool force = false) {
+if (nb == null || nb.body == null || nb.syncBody == null) return;
 if ((force || MedicalSync.CanSyncHealth())) {
 
 Body cur_body = nb.body;
@@ -2889,7 +2894,7 @@ if (dobreak) {
 
 timer_HealthUpdateSyncClients = -5;
 yield return null;
-tosync.RemoveAll(x => x.body == null);
+tosync.RemoveAll(x => x == null || x.body == null || x.syncBody == null);
 
 // send the packet
 if (tosync.Count > 0) {
@@ -2918,7 +2923,7 @@ break;
 var nb = NetBody.all_instances[_mischealthsync_cur_body];
 _mischealthsync_cur_body++;
 
-if (nb._SERVER_healthsync_skip_frame || nb.body == null || !nb.body.TryGetComponent<Painkillers>(out var _)) {
+if (nb._SERVER_healthsync_skip_frame || nb.body == null || nb.syncBody == null || !nb.body.TryGetComponent<Painkillers>(out var _)) {
 continue;
 }
 

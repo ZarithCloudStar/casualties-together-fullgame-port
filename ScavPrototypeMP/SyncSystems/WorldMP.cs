@@ -607,28 +607,22 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
                 world.loadingText.text = Lang.Get("worldgen_waitforserver_spawn");
                 double asked = Time.realtimeSinceStartupAsDouble;
-                while (Multiplayer.IsNetworkActiveAndIsClient() && (!ClientMain._last_reminderpack_while_generating_received)) {
-                    yield return new WaitForSecondsRealtime(0.25f);
-                    if (!Multiplayer.IsNetworkActiveAndIsClient()) {
-                        yield break;
-                    }
-                    yield return new WaitForSecondsRealtime(0.25f);
-                    if (!Multiplayer.IsNetworkActiveAndIsClient()) {
-                        yield break;
+                while (Multiplayer.IsNetworkActiveAndIsClient()) {
+                    if (ClientMain._last_reminderpack_while_generating_received &&
+                        NetBody.TryGetLocalNetBody(out var lpb) && lpb.body != null) {
+                        lpb.OnReceiveSyncPacket(ClientMain._last_reminderpack_while_generating, true);
+                        lpb.body.forceWalk = false;
+                        break;
                     }
                     // the first ask can land before the host has this player, or after the host already placed them.
-                    if (Time.realtimeSinceStartupAsDouble - asked >= 2.0) {
+                    if (!ClientMain._last_reminderpack_while_generating_received && Time.realtimeSinceStartupAsDouble - asked >= 2.0) {
                         asked = Time.realtimeSinceStartupAsDouble;
                         Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_WorldPlacePlayer, WorldGeneration.unchipped, true);
                         log.l("CLIENT: still waiting for a spawn location, asking again.");
                     }
+                    yield return new WaitForSecondsRealtime(0.25f);
                 }
-                if (ClientMain._last_reminderpack_while_generating_received) {
-                    if (ScavPlayer.TryGetLocalNetBody(out var lpb)) {
-                        lpb.OnReceiveSyncPacket(ClientMain._last_reminderpack_while_generating, true);
-                        if (lpb.body != null) lpb.body.forceWalk = false;
-                    } 
-                }
+                if (!Multiplayer.IsNetworkActiveAndIsClient()) yield break;
                 log.l("CLIENT: Received location for WorldPlacePlayer.");
             }
         }
@@ -689,7 +683,8 @@ public class WorldMP : CasualtiesTogetherSingleton {
         for (int i = 0; i < aa.Count; i++) {
             var x = aa[i];
 #if FULLGAME
-            if (EndingLabObjects.Keep(x) || (x != null && x.GetComponent<WorldSnapshotRestored>() != null)) continue;
+            if (EndingLabObjects.Keep(x) || LayerBuildingStream.KeepSlimTurret(x) ||
+                (x != null && x.GetComponent<WorldSnapshotRestored>() != null)) continue;
 #endif
             if (x == null || NetObjectRegistry.ObjectShouldNotBeSynced(x) || x.GetComponentInParent<Body>() != null) continue;
             if (NetObjectRegistry.SyncRegistry.TryGetValue(x, out var registered)) {
@@ -1011,14 +1006,14 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
                 WorldChunkSync.singleton.timer_TilemapSync += 0.05f;
                 WorldChunkSync.singleton.timer_TilemapFluidSync += 0.05f;
-            } else if (plr.body != null && plr.netBody != null && Util.IsWorldGenerated() && Body_PlaceBody_MultiplayerPatch.has_spawn_location
+            } else if (plr.TryGetNetBody(out var nb) && nb.syncBody != null && Util.IsWorldGenerated() && Body_PlaceBody_MultiplayerPatch.has_spawn_location
 #if FULLGAME
                 && (!Util.GameIsFull() || plr.ServerPlayerState.spawn_placement_completed)
 #endif
             ) {
                 // rejoin asks again. the flag is already set, so the first handler would have dropped it.
-                log.l($"SERVER: spawn already handed out, reminding {plr.netBody} at {plr.netBody.transform.position}");
-                plr.netBody.Server_RemindPlayersCurrentState();
+                log.l($"SERVER: spawn already handed out, reminding {nb} at {nb.transform.position}");
+                nb.Server_RemindPlayersCurrentState();
             }
         }
     }

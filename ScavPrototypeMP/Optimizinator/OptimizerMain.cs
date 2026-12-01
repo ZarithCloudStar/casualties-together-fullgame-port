@@ -21,6 +21,10 @@ internal static ConfigEntry<bool> CacheImguiStyles;
 internal static ConfigEntry<bool> BugLogEnabled;
 internal static ConfigEntry<bool> InvTrace;
 internal static ConfigEntry<float> ReportSeconds;
+#if FULLGAME
+internal static ConfigEntry<bool> SyncInfoParkEnabled;
+internal static ConfigEntry<bool> FarBodyEnabled;
+#endif
 
 private static Harmony _harmony;
 private static float _reportAt;
@@ -38,8 +42,16 @@ CacheImguiStyles = Plugin.main.Config.Bind("Memory", "CacheImguiStyles", true, "
 BugLogEnabled = Plugin.main.Config.Bind("Probe", "BugLog", false, "Enable low-volume diagnostic event lines. Detailed probes stay off unless explicitly enabled.");
 InvTrace = Plugin.main.Config.Bind("Probe", "InvTrace", false, "Per-item inventory trace. Off by default.");
 ReportSeconds = Plugin.main.Config.Bind("Probe", "ReportSeconds", 160f, "How often to print the memory counters. 0 hides the line.");
+#if FULLGAME
+SyncInfoParkEnabled = Config.Bind("Optimize", "SyncInfoPark", true, "Park settled distant object replicas on pure clients. Restart to enable. test2: on by default.");
+FarBodyEnabled = Config.Bind("Optimize", "FarBody", true, "Pause distant remote player presentation and physics on pure clients. test2: on by default.");
+#endif
 
 _harmony = new Harmony(OptimizerMain.GUID);
+#if FULLGAME
+if (SyncInfoParkEnabled.Value)
+Arm(SyncInfoPark.Install);
+#endif
 if (CompressPooling.Value) {
 Try(typeof(FixUtilCompress));
 Try(typeof(FixUtilDecompress));
@@ -93,6 +105,9 @@ internal static void LateTick() {
 if (!_installed)
 return;
 FixMenuFps.Tick();
+#if FULLGAME
+FarBody.Tick();
+#endif
 }
 
 internal static void Tick() {
@@ -104,6 +119,9 @@ BodyViewParticles.Tick();
 WallholeZones.Tick();
 BagPlace.Tick();
 FixInvSync.Tick();
+#if FULLGAME
+SyncInfoPark.Tick();
+#endif
 if (ReportSeconds.Value <= 0f)
 return;
 if (Time.realtimeSinceStartup < _reportAt)
@@ -116,6 +134,10 @@ internal static void Shutdown() {
 if (!_installed)
 return;
 _installed = false;
+#if FULLGAME
+SyncInfoPark.Shutdown();
+FarBody.ReleaseAll();
+#endif
 _harmony?.UnpatchSelf();
 _harmony = null;
 }

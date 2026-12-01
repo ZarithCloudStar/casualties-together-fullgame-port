@@ -613,7 +613,7 @@ public static class Item_SetupItems_Listener {
         };
         ReplaceItemUseAction("epda", (body,item,ogAction) => {
             if (body.IsBodyLocal()) {
-                ogAction(body, item);
+                SkillSync.AllowHostVanilla(body, 2, () => ogAction(body, item));
             } else {
                 if (item.condition > 0f) {
                     item.battery.DrainCharge(0.126f);
@@ -628,13 +628,13 @@ public static class Item_SetupItems_Listener {
                         } else {
                             if (!epda.hasBeenRead) {
                                 epda.hasBeenRead = true;
-                                body.skills.AddExp(2, 35f);
+                                SkillSync.HostGrant(body, 2, 35f);
                             }
                         }
                         var data = item.GetComponent<AnyDataContainerComponent>();
                         if (data.WasntTouched("hasBeenRead" + body.GetInstanceID())) {
                             epda.hasBeenRead = true;
-                            body.skills.AddExp(2, 35f);
+                            SkillSync.HostGrant(body, 2, 35f);
                         }
                     }
 
@@ -681,13 +681,13 @@ public static class Item_SetupItems_Listener {
 
         //OG: Item.SetupItems       V6.1
         Item.GlobalItems["blueprint"].useAction = delegate(Body body, Item item) {
-            var recipeindex = item.GetComponent<BlueprintScript>().recipeIndex;
-            if (Recipes.recipes == null || recipeindex < 0 || recipeindex >= Recipes.recipes.Count) return;
+            if (ItemSync.TooSpentToUse(item) || !item.TryGetComponent<BlueprintScript>(out var blueprint) ||
+                Recipes.recipes == null || blueprint.recipeIndex < 0 || blueprint.recipeIndex >= Recipes.recipes.Count) return;
+            Recipe recipe = Recipes.recipes[blueprint.recipeIndex];
+            if (recipe == null) return;
+
             item.condition = 0f;
-            body.skills.AddExp(2, 30f);
-            Recipe recipe = Recipes.recipes[recipeindex];
-            RecipeProgress.Learn(body, item, recipeindex);
-            if (!Net.IsRunning || (Net.IsClient && Util.IsBodyLocal(body))) RecipeProgress.Notify(recipeindex);
+            RecipeProgress.Learn(body, blueprint.recipeIndex);
             if (Util.IsBodyLocal(body)) {
                 PlayerCamera.main.selectedRecipe = recipe.index;
                 if (!PlayerCamera.main.craftingPanel.activeSelf) {

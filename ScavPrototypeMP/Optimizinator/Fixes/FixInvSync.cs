@@ -26,11 +26,13 @@ internal static class FixInvSync
 	internal static long Hits;
 	internal static long Retries;
 	static int Warns;
+	const float RewriteEvery = 0.5f;
 
 	private static readonly List<SyncInfo> Batch = new List<SyncInfo>(256);
 	private static readonly HashSet<SyncInfo> Seen = new HashSet<SyncInfo>();
 	private static readonly Dictionary<int, Wait> Pending = new Dictionary<int, Wait>();
 	private static readonly List<int> Done = new List<int>();
+	private static float _nextRewrite;
 	private static float _nextSweep;
 	private static bool _wasInGame;
 	private static bool _sweepQuiet;
@@ -152,10 +154,15 @@ internal static class FixInvSync
 		return Util.IsWorldGenerated();
 	}
 
-	// client only. nothing is parented during the load. after that, a missing body or bag just stays queued.
+	// The host repairs stale parent fields. Clients wait for the world and the parent to arrive.
 	internal static void Tick()
 	{
-		if (Net.IsServer || _apply == null)
+		if (Net.IsServer)
+		{
+			RewriteMismatches();
+			return;
+		}
+		if (_apply == null)
 			return;
 		if (!InGame())
 		{
@@ -232,6 +239,38 @@ internal static class FixInvSync
 		}
 		for (int i = 0; i < Done.Count; i++)
 			Pending.Remove(Done[i]);
+	}
+
+	// Resend the live parent when stale fields still claim a slot or worn item.
+	static void RewriteMismatches()
+	{
+		float now = Time.realtimeSinceStartup;
+		if (!Net.IsRunning || now < _nextRewrite || !InGame() || !Ready() || NetObjectRegistry.SyncRegistry == null)
+			return;
+		_nextRewrite = now + RewriteEvery;
+		Batch.Clear();
+		foreach (SyncInfo info in NetObjectRegistry.SyncRegistry.Values)
+		{
+			if (info != null && info.go != null)
+				Batch.Add(info);
+		}
+		int wrote = 0;
+		for (int i = 0; i < Batch.Count; i++)
+		{
+			try
+			{
+				SyncInfo info = Batch[i];
+				if (Publish(info, onlyIfChanged: true) > 0)
+					wrote++;
+			}
+			catch (Exception)
+			{
+				// A failed live read or write must not stop the rest of the batch.
+				continue;
+			}
+		}
+		Batch.Clear();
+		Hits += wrote;
 	}
 
 	// once we're in game, pick up anything the baseline says is on a body or in a bag.
@@ -323,12 +362,14 @@ internal static class FixInvSync
 	}
 
 	// host. read the live parent and store it. 1 = wrote and marked dirty, 0 = nothing to say, -1 = leave the stored byte alone.
-	static int Publish(SyncInfo info)
+	static int Publish(SyncInfo info, bool onlyIfChanged = false)
 	{
 		Item item = info.item;
 		if (item == null || info.container_data1.Value == ItemSync.OfflineStored)
 			return 0;
 		if (MoveCommit.Held(info.syncId))
+			return 0;
+		if (onlyIfChanged && CraftCommit.Silenced(info))
 			return 0;
 		if (ItemSync.SuppressContainerWrite > 0) {
 			if (ItemSync.ParentTestSwap)
@@ -338,6 +379,8 @@ internal static class FixInvSync
 		byte storedData = info.container_data1.Value;
 		ushort storedNet = info.container_netId.Value;
 		byte storedVer = info.container_ver.Value;
+		if (onlyIfChanged && storedData == 0 && storedNet == 0 && storedVer == 0 && item.transform.parent == null)
+			return 0;
 		if (FixContainerInfo.ParentLinkMissing(item))
 			return -1;
 		if (!ReadLive(item, out byte data, out ushort net, out byte ver))
@@ -348,10 +391,12 @@ internal static class FixInvSync
 		if (net == 0)
 			ver = 0;
 		bool changed = storedData != data || storedNet != net || storedVer != ver;
+		if (onlyIfChanged && !changed)
+			return 0;
 		info.container_data1.Value = data;
 		info.container_netId.Value = net;
 		info.container_ver.Value = ver;
-		FixContainerInfo.Remember(item, net, data, ver);
+		FixContainerInfo.Remember(item, net);
 		// already 0 and still loose. do not Touch, or every loose item dirties a field on each refresh.
 		if (data == 0 && !changed)
 			return 0;

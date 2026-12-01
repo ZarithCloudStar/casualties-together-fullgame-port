@@ -146,6 +146,9 @@ public bool RespawnKeepSkills = false;
 
 public bool AllowSpectatorFreecam = true;
 public bool AllowPush = true;
+#if FULLGAME
+public bool ThrowFriends = true;
+#endif
 
 public bool AlwaysAllowCarry = false;
 public bool AllowPiggyback => PiggybackMaxStack > 0;

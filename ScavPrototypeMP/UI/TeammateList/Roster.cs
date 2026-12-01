@@ -470,10 +470,10 @@ namespace Together.UI.TeammateList {
                 slot.Name = text;
             }
             if (!slot.ChipReadable) {
-                string unavailable = ChipUnavailableText(slot);
-                if (slot.Blood != unavailable) {
-                    slot.Blood = unavailable;
-                }
+                // Keep the unavailable text only in Mind; repeating the same long
+                // line in Blood/Mood made the Mind row draw over the Mood row.
+                if (!String.IsNullOrEmpty(slot.Blood))
+                    slot.Blood = "";
                 return;
             }
             float scale = body.bloodScale;
@@ -533,10 +533,11 @@ namespace Together.UI.TeammateList {
 
         private void ReadMood(Slot slot) {
             if (!slot.ChipReadable) {
-                string unavailable = ChipUnavailableText(slot);
-                if (slot.Mood != unavailable) {
-                    slot.Mood = unavailable;
-                }
+                // Mind carries the single unavailable line; do not also draw it in Mood.
+                if (!String.IsNullOrEmpty(slot.Mood))
+                    slot.Mood = "";
+                FillMoodles(slot);
+                return;
             } else {
                 string text = SkinLocale.T("Mood: ", "心情：") + Mathf.RoundToInt(slot.Body.totalHappiness) + "%";
                 if (slot.Mood != text) {
@@ -1328,7 +1329,7 @@ namespace Together.UI.TeammateList {
                 DrawMoodles(new Rect(num2, num6 + num5, num4 - 4f, num5), slot);
                 Label(new Rect(num2 + num4, num6 + num5, num4 - 4f, num5), slot.Blood, _right);
                 Label(new Rect(num2, num6 + num5 * 2f, num4 - 4f, num5), slot.Mood, _left);
-                _right.clipping = (TextClipping)0;
+                _right.clipping = slot.ChipReadable ? (TextClipping)0 : (TextClipping)1;
                 Label(new Rect(num2, num6 + num5 * 2f, num3 - 4f, num5), slot.Mind, _right);
                 _right.clipping = (TextClipping)1;
                 Label(new Rect(num2, num6 + num5 * 3f, num4 - 4f, num5), slot.Yap, _left);

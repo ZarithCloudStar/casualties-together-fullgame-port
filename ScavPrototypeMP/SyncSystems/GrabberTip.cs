@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using LiteNetLib;
+using LiteNetLib.Utils;
 using UnityEngine;
 
 namespace Together;
@@ -32,9 +33,57 @@ static class GrabberPlant_Update_MultiplayerPatch
         internal float[] Base;
         internal bool On;
         internal float Scale;
+        internal Vector2 TipVel;
+        internal Vector2 FastTarget;
+        internal float FastAt;
     }
 
     static readonly ConditionalWeakTable<GrabberPlant, Bone> Bones = new ConditionalWeakTable<GrabberPlant, Bone>();
+    static readonly List<GrabberPlant> FastPlants = new();
+    static readonly List<(knetid id, Vector2 tip)> FastItems = new();
+    static float NextFastScan, NextFastSend;
+
+    internal static void FastTick() {
+        if (!Net.IsRunning || !Net.IsServer) return;
+        float now = Time.unscaledTime;
+        if (now >= NextFastScan) {
+            FastPlants.Clear();
+            FastPlants.AddRange(UnityEngine.Object.FindObjectsOfType<GrabberPlant>());
+            NextFastScan = now + 0.5f;
+        }
+        if (now < NextFastSend || ServerMain.AllClientIdsExceptHost.Count == 0) return;
+        NextFastSend = now + 1f / 60f;
+        FastItems.Clear();
+        foreach (GrabberPlant grabber in FastPlants) {
+            if (grabber == null || !Live(grabber.transform.position)) continue;
+            if (!grabber.TryGetComponent(out SyncInfoGameObjectTracker tracker) || tracker.syncInfo == null) continue;
+            FastItems.Add((tracker.syncInfo.syncId, grabber.tipPos));
+        }
+        if (FastItems.Count == 0) return;
+        var writer = Net.CreateWriter(NetmsgId.SERVER_GrabberTipFast);
+        writer.Put((ushort)FastItems.Count);
+        foreach (var item in FastItems) {
+            writer.Put(item.id);
+            writer.Put(item.tip.x);
+            writer.Put(item.tip.y);
+        }
+        Net.Server_SendToClients(DeliveryMethod.Unreliable, writer, ServerMain.AllClientIdsExceptHost);
+    }
+
+    [ClientReceiver((byte)NetmsgId.SERVER_GrabberTipFast)]
+    static void ReceiveFast(knetid _, NetDataReader reader) {
+        if (!Net.IsClient) return;
+        ushort count = reader.GetUShort();
+        for (int i = 0; i < count; i++) {
+            reader.Get(out knetid id);
+            reader.Get(out float x);
+            reader.Get(out float y);
+            if (!NetObjectRegistry.TryGetSyncInfo(id, out var si) || si.go == null) continue;
+            if (!si.go.TryGetComponent(out GrabberPlant grabber) || !Bones.TryGetValue(grabber, out Bone bone)) continue;
+            bone.FastTarget = new Vector2(x, y);
+            bone.FastAt = Time.time;
+        }
+    }
 
     // the 3x3 a player already keeps awake. the exact chunk missed a vine you were standing next to.
     internal static bool Live(Vector2 pos)
@@ -59,9 +108,15 @@ static class GrabberPlant_Update_MultiplayerPatch
             bone.Base[i] = ik.segments[i].length;
     }
 
-    // one float, and only when it changes. the solve reads lengths, not the drawn joints.
-    internal static void WriteScale(GrabberPlant grabber, SyncInfo si)
+    // position plus velocity; clients integrate the velocity between 30Hz samples
+    // 30Hz fallback; the 60Hz dedicated packet below normally supplies the tip.
+    internal static void WriteTip(GrabberPlant grabber, SyncInfo si)
     {
+        si.grabberplant_tipPos.Value = grabber.tipPos;
+    }
+
+    // one float, and only when it changes. the solve reads lengths, not the drawn joints.
+    internal static void WriteScale(GrabberPlant grabber, SyncInfo si)    {
         if (!Bones.TryGetValue(grabber, out Bone bone) || bone.Base == null || bone.Base.Length == 0)
             return;
         IKHandle ik = grabber.GetComponent<IKHandle>();
@@ -83,8 +138,18 @@ static class GrabberPlant_Update_MultiplayerPatch
 		if (ik != null)
 			ApplyScale(grabber, si, ik);
 		Vector2_4byte_512 raw = si.grabberplant_tipPos.Value;
-		if (!(raw.x == 0 && raw.y == 0))
-			grabber.tipPos = si.grabberplant_tipPos.InterpolatedValue;
+		if (!(raw.x == 0 && raw.y == 0)) {
+			Vector2 target = si.grabberplant_tipPos.InterpolatedValue;
+			// A dedicated 60Hz packet normally supplies the tip. Use it
+			// directly (no velocity extrapolation); the 30Hz entity value is
+			// only a fallback when that packet has not arrived recently.
+			if (Bones.TryGetValue(grabber, out Bone bone) && bone.FastAt > 0f && Time.time - bone.FastAt < 0.12f)
+				grabber.tipPos = bone.FastTarget;
+			else if (bone != null)
+				grabber.tipPos = Vector2.SmoothDamp(grabber.tipPos, target, ref bone.TipVel, 0.05f, Mathf.Infinity, Time.deltaTime);
+			else
+				grabber.tipPos = target;
+		}
 		if (ik == null)
 			return;
 		Rigidbody2D held = GrabBody(grabber);

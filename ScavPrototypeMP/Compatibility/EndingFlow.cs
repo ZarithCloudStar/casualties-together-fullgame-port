@@ -101,7 +101,14 @@ internal static partial class EndingFlow {
         State.surgeryOperators = new(); // UI participation is local to the live session.
         State.surgeon = "";
         if (State.phase == EndingPhase.Narrative) State.narrativeReady.Clear();
-        if (State.entranceFading) State.entranceReady.Clear();
+        if (State.entranceFading) {
+            // The entrance fade is a live presentation, not a checkpoint. Clearing
+            // only entranceReady left entranceFading true, so Handle(Door) refused
+            // to start the fade again and the party was stuck at the surgery door.
+            State.entranceFading = false;
+            State.entranceReady.Clear();
+            log.l("[escape] restore: reset pending entrance fade; door re-armed");
+        }
         cargoAcquireUntil = 0f;
         EndingGuardSync.QueueRestore(State.guards);
         log.l($"[ending] restore phase={State.phase} owner={State.cargoOwner} cargo={State.hasCargo} completed={State.completed}");

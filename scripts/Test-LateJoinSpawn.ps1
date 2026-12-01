@@ -1,5 +1,6 @@
-param([string]$Run = 'fixed', [int]$Port = 7893, [switch]$Baseline, [string]$TestDll, [string]$GameSource = 'F:\cu-port\CU_Fullgame', [switch]$Layer10)
+param([string]$Run = 'fixed', [int]$Port = 7893, [switch]$Baseline, [string]$TestDll, [string]$GameSource = 'F:\cu-port\CU_Fullgame', [switch]$Layer10, [switch]$BlueprintXp)
 $ErrorActionPreference = 'Stop'
+if ($BlueprintXp -and ($Baseline -or $Layer10)) { throw 'BlueprintXp uses the full normal join and reconnect sequence.' }
 $repo = Split-Path $PSScriptRoot -Parent
 if (!$TestDll) { $TestDll = Join-Path $repo 'build\bugfix-PlaytestFullgame\CasualtiesMP.dll' }
 $TestDll = (Resolve-Path -LiteralPath $TestDll).Path
@@ -32,10 +33,12 @@ function Start-Instance([string]$side, [string]$phase, [string]$playerName) {
     Copy-Item -LiteralPath (Join-Path $repo 'libs\dlls\CUCoreLib\CUCoreLib.dll') -Destination (Join-Path $loader 'plugins')
     Copy-Item -LiteralPath $TestDll -Destination (Join-Path $loader 'plugins\Together\CasualtiesMP.dll')
     $game = Join-Path $runtime "game-$side\CT_EndingTest_$side.exe"
-    $role = if ($side -eq 'A') { "--mp-starthost --mp-setname $playerName --mp-setcharacter 0" } else { "--mp-startclient --mp-setname $playerName --mp-setcharacter 1" }
+    $guestCharacter = if ($BlueprintXp) { 2 } else { 1 }
+    $role = if ($side -eq 'A') { "--mp-starthost --mp-setname $playerName --mp-setcharacter 0" } else { "--mp-startclient --mp-setname $playerName --mp-setcharacter $guestCharacter" }
     $common = "--mp-nosteam --mp-ending-test --mp-late-spawn-test --mp-late-phase=$phase --mp-charsel-timeout 0 --mp-ip-port 127.0.0.1:$Port -screen-fullscreen 0 -screen-width 800 -screen-height 600"
     if ($Baseline) { $common += ' --mp-diagnosis' }
     if ($Layer10) { $common += ' --mp-layer10-spawn-test' }
+    if ($BlueprintXp) { $common += ' --mp-blueprint-xp-test' }
     $arguments = "$common $role --doorstop-target-assembly `"$loader\core\BepInEx.Preloader.dll`" -logFile `"$output\$phase.log`""
     Start-Process -FilePath $game -WorkingDirectory (Split-Path $game -Parent) -WindowStyle Hidden -ArgumentList $arguments -PassThru
 }

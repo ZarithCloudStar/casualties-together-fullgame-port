@@ -6,21 +6,40 @@ using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 
 namespace Together;
 
 // INT unlocks belong to the team. hasMadeBefore is only a local UI projection.
 internal static class RecipeProgress {
+    const float BlueprintIntXp = 30f;
+    const string UsedBlueprintsKey = "sharedBlueprintUses";
+    const string CreditedBlueprintsKey = "creditedBlueprintUses";
+
     static int[] baseIntel;
     static int[] pendingSavedIntel;
+    static readonly List<int> usedBlueprints = new();
+    static readonly Dictionary<string, int> creditedBlueprints = new();
+    static readonly ConditionalWeakTable<Body, object> readyBodies = new();
     static int revision = 1;
     static readonly Dictionary<knetid, int> sent = new();
     static bool sharedReceived, openPending;
     static float nextRequest;
+    // A worldgen-baseline state packet can arrive before Recipes.SetUpRecipes().
+    static List<int> pendingShared;
 
     internal static void ResetNetwork() {
+        ResetSync();
+        pendingSavedIntel = null;
+        pendingShared = null;
+        usedBlueprints.Clear();
+    }
+
+    static void ResetSync() {
         sent.Clear(); revision++;
+        creditedBlueprints.Clear();
+        readyBodies.Clear();
         sharedReceived = openPending = false; nextRequest = 0;
         PlayerCheckpoint.ResetCraftState();
     }
@@ -31,11 +50,36 @@ internal static class RecipeProgress {
     }
 
     internal static void RecipesCreated() {
-        int[] pending = pendingSavedIntel;
-        ResetNetwork();
+        ResetSync();
+        if (pendingSavedIntel == null) usedBlueprints.Clear();
         baseIntel = Recipes.recipes.Select(r => r?.INT ?? 0).ToArray();
-        pendingSavedIntel = pending;
         ApplyPendingShared();
+        if (pendingShared != null) {
+            List<int> pending = pendingShared;
+            pendingShared = null;
+            ApplyShared(pending);
+        } else if (Net.IsClient && Net.IsConnected) {
+            RequestShared();
+        }
+    }
+
+    static void RequestShared() {
+        Net.Client_Send(DeliveryMethod.ReliableOrdered, Net.CreateWriter(NetmsgId.SERVER_RequestRecipeState));
+    }
+
+    static void ApplyShared(List<int> unlocked) {
+        if (Recipes.recipes == null) {
+            pendingShared = unlocked;
+            return;
+        }
+        var set = new HashSet<int>(unlocked);
+        for (int i = 0; i < Recipes.recipes.Count; i++) {
+            if (Recipes.recipes[i] == null) continue;
+            if (set.Contains(i)) Recipes.recipes[i].INT = 0;
+            else if (baseIntel != null && i < baseIntel.Length) Recipes.recipes[i].INT = baseIntel[i];
+        }
+        sharedReceived = true;
+        RefreshPanel();
     }
 
     static bool Valid(int index) => Recipes.recipes != null && index >= 0 && index < Recipes.recipes.Count && Recipes.recipes[index] != null;
@@ -45,7 +89,33 @@ internal static class RecipeProgress {
         int[] saved = ReadSavedIntel(data);
         if (saved == null) return;
         pendingSavedIntel = saved;
+        usedBlueprints.Clear();
+        if (data[UsedBlueprintsKey] is JArray uses) {
+            try { usedBlueprints.AddRange(uses.ToObject<int[]>()); }
+            catch (Exception e) { log.warn("[recipes] blueprint XP history could not be read: " + e.Message); }
+        }
         ApplyPendingShared();
+    }
+
+    internal static void StampBlueprintXp(JObject data, ScavPlayer player) {
+        data[UsedBlueprintsKey] = JArray.FromObject(usedBlueprints);
+        creditedBlueprints.TryGetValue(player.GetPersistentId(), out int credited);
+        data[CreditedBlueprintsKey] = credited;
+    }
+
+    internal static void RestoreBlueprintXp(JObject data, ScavPlayer player) {
+        string id = player.GetPersistentId();
+        // A reconnect in this process already has the authoritative receipt.
+        if (creditedBlueprints.ContainsKey(id) || data[UsedBlueprintsKey] is not JArray uses) return;
+        try {
+            int credited = Math.Min(data.Value<int?>(CreditedBlueprintsKey) ?? 0, Math.Min(uses.Count, usedBlueprints.Count));
+            int matching = 0;
+            // The personal body file may predate the loaded team checkpoint.
+            while (matching < credited && uses[matching].Value<int>() == usedBlueprints[matching]) matching++;
+            creditedBlueprints[id] = matching;
+        } catch (Exception e) {
+            log.warn("[recipes] blueprint XP receipt could not be read: " + e.Message);
+        }
     }
 
     static int[] ReadSavedIntel(JObject data) {
@@ -86,46 +156,63 @@ internal static class RecipeProgress {
     }
 
     internal static void FinishRestore() {
-        if (!Net.IsServer || pendingSavedIntel == null) return;
-        ApplyPendingShared();
-        foreach (var player in ScavPlayer.ClientIdToPlayerDict.Values) {
-            if (player != null) SendShared(player.playerId, true);
-        }
+        if (!Net.IsServer) return;
+        bool restoredTable = pendingSavedIntel != null;
+        if (restoredTable) ApplyPendingShared();
         pendingSavedIntel = null;
+        foreach (var player in ScavPlayer.ClientIdToPlayerDict.Values) {
+            if (player == null) continue;
+            GrantMissingBlueprintXp(player, finishRestore: true);
+            if (restoredTable) SendShared(player.playerId, true);
+        }
     }
 
-    internal static void Learn(Body body, Item item, int index) {
+    internal static void Learn(Body body, int index) {
         if (!Valid(index)) return;
-        if (Net.IsServer) LearnServer(index);
-        else if (Net.IsClient && Util.IsBodyLocal(body)) {
-            // Predict the panel; the server learns/broadcasts and persists the team table.
+        if (!Net.IsRunning) {
             Recipes.recipes[index].INT = 0;
-            var writer = Net.CreateWriter(NetmsgId.SERVER_BlueprintLearn);
-            writer.Put(index);
-            writer.Put(ItemSync.TryGetSyncInfo(item, out var sync) ? sync.syncId : default(knetid));
-            Net.Client_Send(DeliveryMethod.ReliableOrdered, writer);
-        } else if (!Net.IsRunning) Recipes.recipes[index].INT = 0;
+            SkillSync.HostGrant(body, 2, BlueprintIntXp);
+            Notify(index);
+        } else if (Net.IsServer) LearnServer(index);
     }
 
     static void LearnServer(int index) {
-        if (!Valid(index) || Recipes.recipes[index].INT == 0) return;
+        // The server item action records each consumed copy. Two blueprints
+        // can teach the same recipe, but each item is spent only once.
+        usedBlueprints.Add(index);
+        foreach (var player in ScavPlayer.ClientIdToPlayerDict.Values)
+            GrantMissingBlueprintXp(player);
+
+        if (pendingSavedIntel != null && index < pendingSavedIntel.Length) pendingSavedIntel[index] = 0;
+        if (Recipes.recipes[index].INT == 0) return;
         Recipes.recipes[index].INT = 0; revision++;
         Notify(index);
         Multiplayer.Server_SendRelayMessageToClients((byte)NetmsgId.CLIENT_BlueprintThing, (knetid)index, true, false);
         log.l("[recipes] shared blueprint learned index=" + index);
     }
 
-    [ServerReceiver((byte)NetmsgId.SERVER_BlueprintLearn)]
-    static void ServerLearn(knetid client, NetDataReader reader) {
-        int index = reader.GetInt(); reader.Get(out knetid itemId);
-        if (!Net.IsServer || !Valid(index) || !ScavPlayer.TryGetPlayerAndNetBodyFromClientId(client, out var player, out var nb) ||
-            player.body == null || !player.body.alive || !player.body.conscious) return;
-        // The normal item-use request still owns consumption and XP. Do not let
-        // a forged recipe index unlock recipes without a matching reachable blueprint.
-        if (!ItemSync.TryGetItemSyncInfo(itemId, out var sync) || sync.item == null || sync.item.id != "blueprint" ||
-            !sync.item.TryGetComponent<BlueprintScript>(out var blueprint) || blueprint.recipeIndex != index ||
-            !ItemSync.CheckIfBodyReachThisItem(sync, player.body)) return;
-        LearnServer(index);
+    static void GrantMissingBlueprintXp(ScavPlayer player, bool finishRestore = false) {
+        // Wait for Body.Start and any disk restore that can replace the skills.
+#if FULLGAME
+        if (!finishRestore && DeferredPlayerSaveRestore.InProgress) return;
+#endif
+        if (usedBlueprints.Count == 0 || pendingSavedIntel != null || PlayerCheckpoint.RestoringBody ||
+            player == null || player.body == null || player.body.skills == null ||
+            !readyBodies.TryGetValue(player.body, out _)) return;
+
+        string id = player.GetPersistentId();
+        creditedBlueprints.TryGetValue(id, out int credited);
+        int used = usedBlueprints.Count;
+        if (used <= credited) return;
+
+        // Commit before sending the health snapshot, which is retried by the normal health sync.
+        creditedBlueprints[id] = used;
+        SkillSync.HostGrant(player.body, 2, BlueprintIntXp * (used - credited), clientPredicted: false);
+    }
+
+    internal static void BodyReady(NetBody body) {
+        readyBodies.GetOrCreateValue(body.body);
+        GrantMissingBlueprintXp(body.plr);
     }
 
     internal static void ReceiveLearned(int index) {
@@ -136,7 +223,7 @@ internal static class RecipeProgress {
         RefreshPanel();
     }
 
-    internal static void Notify(int index) {
+    static void Notify(int index) {
         if (PlayerCamera.main != null && Valid(index))
             PlayerCamera.main.DoAlert(Locale.GetOther("learnedrecipe").Replace("r1", Locale.GetItem(Recipes.recipes[index].simpleName)));
     }
@@ -156,21 +243,20 @@ internal static class RecipeProgress {
     [ClientReceiver((byte)NetmsgId.CLIENT_BlueprintState)]
     static void ReceiveShared(knetid _, NetDataReader reader) {
         int count = reader.GetUShort();
-        var unlocked = new HashSet<int>();
-        for (int i = 0; i < count; i++) { int index = reader.GetInt(); if (Valid(index)) unlocked.Add(index); }
-        if (!Net.IsClient || Recipes.recipes == null) return;
-        for (int i = 0; i < Recipes.recipes.Count; i++) {
-            if (Recipes.recipes[i] == null) continue;
-            if (unlocked.Contains(i)) Recipes.recipes[i].INT = 0;
-            else if (baseIntel != null && i < baseIntel.Length) Recipes.recipes[i].INT = baseIntel[i];
+        var unlocked = new List<int>(count > 0 ? count : 0);
+        for (int i = 0; i < count; i++) {
+            int index = reader.GetInt();
+            if (index >= 0) unlocked.Add(index);
         }
-        sharedReceived = true;
-        RefreshPanel();
+        if (!Net.IsClient) return;
+        // The worldgen baseline can arrive before Recipes.SetUpRecipes().
+        ApplyShared(unlocked);
     }
 
     [ServerReceiver((byte)NetmsgId.SERVER_RequestRecipeState)]
     static void RequestState(knetid client, NetDataReader _) {
         if (!Net.IsServer || !ScavPlayer.TryGetPlayerAndNetBodyFromClientId(client, out var player, out var nb) || player.body == null) return;
+        GrantMissingBlueprintXp(player);
         SendShared(client, true);
         PlayerCheckpoint.SendCrafted(nb);
     }
@@ -237,8 +323,9 @@ internal static class RecipeProgress_MindReset {
 internal static class RecipeProgress_BodyReady {
     [HarmonyPriority(Priority.Last)]
     static void Postfix(Body __instance) {
-        if (!Net.IsServer || !__instance.TryGetNetBody(out var nb) || !nb.IsPlayer || nb.plr == null) return;
+        if (!Net.IsRunning || !Net.IsServer || !__instance.TryGetNetBody(out var nb) || !nb.IsPlayer || nb.plr == null) return;
         // Other Body.Start patches restore the disk/disconnect copy first.
+        RecipeProgress.BodyReady(nb);
         if (!nb.plr.IsLocal) RecipeProgress.SendShared(nb.plr.playerId, true);
         PlayerCheckpoint.SendCrafted(nb);
     }

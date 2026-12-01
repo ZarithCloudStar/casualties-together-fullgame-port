@@ -986,7 +986,7 @@ internal static class TraderScript_TryPurchase_MultiplayerPatch {
             } else {
                 trader.talker.Talk(Locale.GetCharacter("traderbuy", trader.character));
                 buyer.happiness += 0.75f;
-                buyer.skills.AddExp(2, 1f);
+                SkillSync.HostGrant(buyer, 2, 1f);
             }
             if (titem.info.HasTag("dressing")) {
                 tracker.og.freeDressing = false;

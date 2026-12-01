@@ -173,6 +173,18 @@ internal static partial class EndingFlow {
             lab.thoughtUi.enabled = false; lab.timerUi.enabled = false; lab.announcerUi.enabled = false;
             return false;
         }
+        if (DuringEscape) {
+            // This prefix replaces vanilla EndLabScript.Update, which set the
+            // escape buffs on the camera body. Restore them, and copy focused
+            // onto every participant so the teammate list shows the moodle too.
+            foreach (var p in Players())
+                if (p.body != null && p.IsAlive()) p.body.focusedLevel = 100f;
+            if (cam.body != null) {
+                cam.body.focusedLevel = 100f;
+                cam.body.horrifiedLevel = 40f;
+                if (cam.body.adrenaline < 60f) cam.body.adrenaline = 60f;
+            }
+        }
         lab.announcerUi.text = lab.announcer.text.text;
         if (!lab.doingEscape) {
             int frame = Mathf.FloorToInt(Time.time * 1.5f) % 2;

@@ -245,6 +245,12 @@ ForceUpdatePlayerLists();
 
 _UpdatePlayerVisibleChunks();
 
+GrabberPlant_Update_MultiplayerPatch.FastTick();
+#if FULLGAME
+CrystalStream.Tick();
+CrystalSync.FlushStateBatches();
+#endif
+
 
 if (!Net.IsConnected) return;
 

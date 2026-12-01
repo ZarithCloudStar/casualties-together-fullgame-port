@@ -24,6 +24,9 @@ const byte KindManifest = 8;
 const byte KindCryo = 9;
 const byte KindGlass = 10;
 const byte KindTrader = 11;
+#if FULLGAME
+const byte KindSawWear = 12;
+#endif
 
 const float ContactReach = 32f;
 const float SpikeWindow = 2f;
@@ -195,6 +198,24 @@ Publish(nb);
 Relay(KindBear, si.syncId, 0f);
 }
 }
+
+#if FULLGAME
+internal static void SawLimbContact(SawbladeScript saw, Body body) {
+if (Net.IsClient) {
+if (Util.IsBodyLocal(body) && NetObjectRegistry.TryGetSyncInfo(saw, out var si))
+Send(KindSawWear, si.syncId, 0);
+} else if (Net.IsServer && (!ScavPlayer.BodyToPlayerDict.TryGetValue(body, out var player) || player.IsLocal)) {
+SawbladeWear.Apply(saw);
+}
+}
+
+static void AcceptSawWear(knetid id, NetBody nb) {
+if (!NetObjectRegistry.TryGetSyncInfo(id, out var si) || si == null || si.IsDestroyed || si.go == null ||
+    !si.go.TryGetComponent(out SawbladeScript saw) ||
+    !KM.DistanceCheck(saw.transform.position, nb.body.transform.position, 16f)) return;
+SawbladeWear.Apply(saw);
+}
+#endif
 
 static void ApplyBear(BearTrap trap, Limb limb) {
 #if FULLGAME
@@ -1395,6 +1416,10 @@ if (kind == KindCryo) {
 AcceptCryo(id, nb);
 return;
 }
+if (kind == KindSawWear) {
+AcceptSawWear(id, nb);
+return;
+}
 #endif
 
 bool ok = false;
@@ -1676,7 +1701,7 @@ return true;
 static bool AcceptTurret(knetid id, NetBody nb, ushort mask) {
 if (mask == 0)
 return false;
-if (!NetObjectRegistry.TryGetSyncInfo(id, out var si) || si.go == null || !si.go.TryGetComponent(out TurretScript turret))
+if (!NetObjectRegistry.TryGetSyncInfo(id, out var si) || si.go == null || !si.go.TryGetComponent<TurretScript>(out _))
 return false;
 int key = (id.id << 16) ^ nb.netId.id;
 float now = Time.unscaledTime;
@@ -1688,7 +1713,7 @@ turretNext.Clear();
 Each(nb.body, mask, limb => {
 TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageLimb(limb, null, false);
 #if FULLGAME
-if (limb.isHead && turret.shotPowerMultiplier > 0.4f)
+if (limb.isHead)
 MultiplayerAchievements.TrackSurvival(nb.body, MPAchievement.AINTTHATAKICKTOTHEHEAD);
 #endif
 });

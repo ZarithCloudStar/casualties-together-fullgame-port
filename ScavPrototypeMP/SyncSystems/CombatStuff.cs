@@ -568,7 +568,7 @@ public static class Body_Attack_MultiplayerPatch {
 
             var total_resilience_exp = Mathf.Abs(totaldamage / 50f);
 
-            target.body.skills.AddExp(1, total_resilience_exp); // add resilience exp to the poor bastard 
+            SkillSync.HostGrant(target.body, 1, total_resilience_exp, forceHealth: false);
 
 #if !RELEASE
             Plugin.log.LogWarning($"DoFriendlyFireMeleeDamage: add resilience exp to the poor bastard: {total_resilience_exp} total damage: {totaldamage} ");
@@ -697,7 +697,7 @@ return building_dmg;
         if (attacker.skills.expSTR > expBefore + 0.0001f)
             return;
         float before = attacker.skills.expSTR;
-        attacker.skills.AddExp(0, damage / 300f);
+        SkillSync.HostGrant(attacker, 0, damage / 300f, forceHealth: false);
         if (attacker.TryGetNetBody(out var nb))
             MedicalSync.Server_QueueSendCharacterHealth(nb, true);
         log.l($"[combat-xp] validated physical swing attacker={attacker.name} damage={damage:F1} " +
@@ -717,6 +717,10 @@ return building_dmg;
     // Host sends are synchronous. The receiver reports a confirmed world hit to
     // the original swing, so its tool delegate can spend condition exactly once.
     static _MyAttackState hostWorldSwing;
+    static Skills swingSkills;
+
+    // The validated swing already has an award path on the host.
+    internal static bool IsSwingXp(Skills skills, int stat) => stat == 0 && swingSkills == skills;
 
     // vanilla pickaxe AttackInfo.distance (Item.SetupItems). 2x so lag/lerp don't reject real hits.
     public const float BlockHitReachReference = 5.2f;
@@ -732,6 +736,8 @@ return building_dmg;
         public float atkpwr;
         public bool confirmedReplayHit;
         public bool confirmedWorldHit;
+        public Skills previousSwingSkills;
+        public bool tracksSwingXp;
     }
 
     // return true if its not a body
@@ -839,7 +845,7 @@ return building_dmg;
 
         // latch the cell for SERVER_PlayerBodyAttack. Host must skip vanilla DamageBlock -
         // client_Send loopbacks onto the same world so ServerReceiver would apply a second time.
-        // pure clients still predict via vanilla; their PlayerDamageBlockRelay self-confirm is ignored.
+        // Clients keep vanilla swing effects while the host commits the tile damage.
         if (hit.collider != null && hit.collider.CompareTag("BlockGround")) {
             _LastHitPos = hit.point;
             _LastHitWasBlock = true;
@@ -852,6 +858,17 @@ return building_dmg;
         // let it apply all the damages and allat
 
         return false;
+    }
+
+    static void DamageBlockForSwing(WorldGeneration world, Vector2 pos, float damage, bool hitSound, bool bonusMetal) {
+        if (Net.IsRunning && Net.IsClient && _LastHitWasBlock && Util.IsBodyLocal(LastAttacker)) {
+            BlockDamageAuthority.RecordLocalDamage(damage);
+            ushort block = world.GetBlock(pos);
+            if (hitSound && block != 0)
+                Sound.Play(world.GetBlockInfo(block).hitsound, world.BlockToWorldPos(world.WorldToBlockPos(pos)));
+            return;
+        }
+        world.DamageBlock(pos, damage, hitSound, bonusMetal);
     }
 
 
@@ -954,6 +971,19 @@ return building_dmg;
             log.warn("Body.Attack TRANSPILER: hit-loop markers not found, leaving stock IL");
             return codes;
         }
+
+        var damageBlock = AccessTools.Method(typeof(WorldGeneration), nameof(WorldGeneration.DamageBlock),
+            new[] { typeof(Vector2), typeof(float), typeof(bool), typeof(bool) });
+        var swingDamage = AccessTools.Method(typeof(Body_Attack_MultiplayerPatch), nameof(DamageBlockForSwing));
+        bool foundDamageBlock = false;
+        for (int k = loop_head; k < loop_backedge; k++) {
+            if (damageBlock != null && codes[k].Calls(damageBlock)) {
+                codes[k].opcode = OpCodes.Call;
+                codes[k].operand = swingDamage;
+                foundDamageBlock = true;
+            }
+        }
+        if (!foundDamageBlock) log.warn("Body.Attack TRANSPILER: terrain damage call not found in hit loop");
 
         if (log.verbose) {
             log.l($"Body.Attack TRANSPILER found hit check {realhit_check_pos} (loops={found_loops}, entry={loop_entry})");
@@ -1061,11 +1091,24 @@ return building_dmg;
             }
         }
 
+        __state.previousSwingSkills = swingSkills;
+        __state.tracksSwingXp = true;
+        swingSkills = __instance.skills;
         return true;
     }
+
+    static void RestoreSwingXpScope(_MyAttackState state) {
+        if (state == null || !state.tracksSwingXp) return;
+        swingSkills = state.previousSwingSkills;
+        state.tracksSwingXp = false;
+    }
+
+    static void Finalizer(_MyAttackState __state) => RestoreSwingXpScope(__state);
+
     static void Postfix(Body __instance, ref bool __result, AttackInfo atk, int slot, ref _MyAttackState __state, bool __runOriginal) {
         // A UI input guard can skip our prefix as well as the original attack.
         if (__state == null) return;
+        RestoreSwingXpScope(__state);
         if (!__runOriginal) __state.candoattack = false;
         LastAttackResult = __result;
 
@@ -1329,12 +1372,7 @@ return building_dmg;
                         blockPos = WorldGeneration.world.WorldToBlockPos(applyAt);
                     if (WorldGeneration.world.GetBlock(blockPos) != 0) {
                         float blockDmg = BlockDamageAuthority.ChooseBlockDamage(atkinfo.structuralDamage * attackpower, clientReportedBlockDamage, clientId);
-                        WorldGenerationDamageBlockAnnouncePatch.cur_damaging_netbody = pb;
-                        try {
-                            WorldGeneration.world.DamageBlock(blockPos, blockDmg, true, atkinfo.metalMoreDamage);
-                        } finally {
-                            WorldGenerationDamageBlockAnnouncePatch.cur_damaging_netbody = null;
-                        }
+                        WorldGeneration.world.DamageBlock(blockPos, blockDmg, true, atkinfo.metalMoreDamage);
                         WorldGeneration.CreateDamageNumber(
                             (Vector2)WorldGeneration.world.BlockToWorldPos(blockPos) + Vector2.up * 2f,
                             (int)blockDmg);
@@ -2574,7 +2612,15 @@ foreach (var building in hitBuildings) {
 var target = building.building;
 if (target == null) continue;
 bool hostCombat = ScavMPBuildingSynchronizer.NeedsHostCombat(target);
-if (hostCombat && (!Net.IsServer || target.cantHit || target.GetHealth() < 0.5f)) continue;
+if (hostCombat) {
+if (!Net.IsServer || target.cantHit) continue;
+if (target.GetHealth() < 0.5f) {
+    // A destructible building can survive at 0 after an old save or a
+    // missed destroy packet; let vanilla finish the destroy/loot path.
+    if (!target.indestructible) target.SetHealth(0f);
+    continue;
+}
+}
 
 var dmg = TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageBuilding(building.building, gst);
 

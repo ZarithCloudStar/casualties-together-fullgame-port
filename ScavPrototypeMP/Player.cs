@@ -548,8 +548,7 @@ return plr.body;
 return null;
 }
 public static knetid GetClientIdFromBody(Body body) {
-NetBody pb = body.GetComponent<NetBody>();
-return pb.netId;
+return body != null && body.TryGetNetBody(out var nb) && nb.syncBody != null ? nb.netId : default;
 }
 public static ScavPlayer GetPlayerFromBody(Body body) {
 return ScavPlayer.BodyToPlayerDict.GetValueSafe(body);
@@ -947,8 +946,8 @@ void Server_SendRagdollPackets() {
 // is called also from LES on sync
 public void SetUnchipped(bool unchipped) {
 
-        if (body != null && netBody.unchipped != unchipped) {
-            netBody.SetUnchipped(unchipped);
+        if (TryGetNetBody(out var nb) && nb.unchipped != unchipped) {
+            nb.SetUnchipped(unchipped);
         }
 
         if (this.unchipped != unchipped) {
@@ -1001,7 +1000,7 @@ return false;
 public void ResetEntropy() {
 if (body != null) {
 body.ResetEntropy();
-netBody.SetNetHealthSyncIgnoreTime(0.1f);
+if (TryGetNetBody(out var nb)) nb.SetNetHealthSyncIgnoreTime(0.1f);
 }
 }
 

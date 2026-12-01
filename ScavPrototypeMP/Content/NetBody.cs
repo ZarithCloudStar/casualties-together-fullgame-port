@@ -853,14 +853,14 @@ tooltipName_text += Lang.Get("plr_hover_unconscious");
 }
 
 if (log.verbose) {
-tooltipName_text += " (NPC ID: " + this.netId + " )";
+tooltipName_text += " (NPC ID: " + syncBody?.Id + " )";
 if (this.IsPlayer) {
 tooltipName_text += " (PLR ID: " + this.plr.playerId + " )";
 }
 
 tooltipDescription_text = "";
-if (this.IsPlayer) {
-tooltipDescription_text = "\n!!! " + (Net.IsClient ? "CLIENT" : "SERVER") + " looking at " + (this.netId != 0 ? "CLIENT" : "SERVER") + "\n";
+if (this.IsPlayer && syncBody != null) {
+tooltipDescription_text = "\n!!! " + (Net.IsClient ? "CLIENT" : "SERVER") + " looking at " + (syncBody.Id != 0 ? "CLIENT" : "SERVER") + "\n";
 }
 tooltipDescription_text += "body.alive: " + this.body.alive + "\n";
 tooltipDescription_text += "body.conscious: " + this.body.conscious + "\n";
@@ -2115,7 +2115,9 @@ return true;
 }
 return false;
 }
-public bool StopPiggyback(bool isinternal = false) {
+public bool StopPiggyback(bool isinternal = false) => StopPiggyback(isinternal, keepPose: false);
+
+internal bool StopPiggyback(bool isinternal, bool keepPose) {
 if (body != null && piggybacking_on != null) {
 
 if (log.verbose) log.l($"{this} Stopped piggybacking {piggybacking_on}");
@@ -2127,11 +2129,13 @@ carryPoseAligned = false;
 piggybacking_on.carrying_person = null;
 piggybacking_on = null;
 
+if (!keepPose) {
 body.ForceStand();
 
 // teleport to the carriers position, to not clip into walls
 if (carrier) {
 SetBodyPosition(carrier.body.transform.position);
+}
 }
 
 if (IsPlayer) {
@@ -2270,6 +2274,7 @@ Together.SyncBody.ApplyBodyTeleportPacket(this, pack);
 
 
 public void Server_RemindPlayersCurrentState(bool reliable = true) {
+if (body == null || syncBody == null) return;
 SetNetIgnoreTime();
 
 body.moveDir = Vector2.zero;

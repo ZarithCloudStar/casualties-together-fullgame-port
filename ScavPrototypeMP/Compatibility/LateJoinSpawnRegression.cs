@@ -1,6 +1,7 @@
 #if FULLGAME && TESTING
 using CasualtiesTogetherUtils;
 using HarmonyLib;
+using LiteNetLib;
 using Newtonsoft.Json;
 using System;
 using System.Collections;
@@ -16,6 +17,7 @@ internal static class LateJoinSpawnRegression {
     internal static bool Enabled => EndingTestPreferences.Enabled && Environment.GetCommandLineArgs().Contains("--mp-late-spawn-test");
     static bool Diagnosis => Environment.GetCommandLineArgs().Contains("--mp-diagnosis");
     static bool Layer10 => Environment.GetCommandLineArgs().Contains("--mp-layer10-spawn-test");
+    static bool BlueprintXp => Environment.GetCommandLineArgs().Contains("--mp-blueprint-xp-test");
     static string Phase => Environment.GetCommandLineArgs().FirstOrDefault(x => x.StartsWith("--mp-late-phase="))?.Split('=')[1] ?? "initial";
     static string Folder => SavesystemPatch.mpsavefolder;
     static bool starting, running, returningProtected;
@@ -188,13 +190,14 @@ internal static class LateJoinSpawnRegression {
         initialSpawn = Body_PlaceBody_MultiplayerPatch.SpawnLocation;
         var host = ScavPlayer.LocalPlayer;
         var first = Guest();
-        var room1 = new Vector2(0, WorldGeneration.world.halfHeight - 110);
+        var room1 = new Vector2(0, initialSpawn.y - 90);
         Room(room1);
         host.Server_TeleportCharacter(room1);
         first.Server_TeleportCharacter(room1 + Vector2.right * 3);
         yield return new WaitForSecondsRealtime(5);
         Sample("server", "initial", first, host);
         Check(Vector2.Distance(host.pos, initialSpawn) > 70, "party moved far below initial spawn");
+        if (BlueprintXp) yield return ShareBlueprintXp(host, first);
         Signal("party-descended");
         yield return Wait("initial.observed");
         savedFriend = first.pos;
@@ -202,13 +205,19 @@ internal static class LateJoinSpawnRegression {
         Signal("initial.leave");
         yield return Disconnected();
         Check(ServerMain.Server_LastPlayerStates.Count > 0, "original FRIEND state retained on disconnect");
-        var room2 = new Vector2(40, WorldGeneration.world.halfHeight - 165);
+        if (BlueprintXp) {
+            float before = host.body.skills.expINT;
+            host.body.UseItem(SpawnBlueprint(host, BlueprintRecipe()));
+            CheckInt(host, before + 30f, "host consumes another copy while FRIEND is disconnected");
+        }
+        var room2 = new Vector2(80, WorldGeneration.world.halfHeight - 165);
         Room(room2); host.Server_TeleportCharacter(room2);
         yield return new WaitForSecondsRealtime(5);
         Signal("join-new");
         yield return Wait("new.observed");
         var newcomer = Guest();
         Sample("server", "new", newcomer, host);
+        if (BlueprintXp) CheckInt(newcomer, 45f, "server backfills all three uses for new Dune");
         Check(newcomer.playerName == "FRIEND1" && newcomer.LateJoin, "new identity is a genuine late join");
         float distance = Vector2.Distance(newcomer.pos, host.pos);
         Check(Diagnosis ? distance > 50 : distance <= 2, Diagnosis ? "baseline reproduced fresh player spawning far from teammate" : "new identity spawned within two tiles of teammate on server");
@@ -227,6 +236,7 @@ internal static class LateJoinSpawnRegression {
         Signal("join-saved");
         yield return Wait("saved.observed");
         var returning = Guest(); Sample("server", "saved", returning, host);
+        if (BlueprintXp) CheckInt(returning, SavedGuestInt() + 45f, "server restores prior Dune XP and adds only the missed use");
         Check(returning.playerName == "FRIEND" && Vector2.Distance(returning.pos, savedFriend) <= 2 && Vector2.Distance(returning.pos, host.pos) > 40,
             $"saved position takes priority on server expected={savedFriend:F3} actual={returning.pos:F3}");
         Check(returningProtected, "tested protection on the returning identity before authoritative spawn");
@@ -243,6 +253,8 @@ internal static class LateJoinSpawnRegression {
         yield return new WaitForSecondsRealtime(5);
         var local = ScavPlayer.LocalPlayer;
         var host = ScavPlayer.ClientIdToPlayerDict.Values.Single(p => p.IsHost);
+        if (BlueprintXp && Phase == "initial") yield return UseGuestBlueprint(local);
+        if (BlueprintXp && (Phase == "new" || Phase == "saved")) yield return CheckBlueprintState(local);
         if (Phase == "initial") {
             yield return Wait("party-descended");
             yield return new WaitForSecondsRealtime(2);
@@ -262,6 +274,83 @@ internal static class LateJoinSpawnRegression {
         yield return Wait(Phase + ".leave");
         Signal(Phase + ".done");
         Multiplayer.ShutdownNetwork();
+    }
+
+    static string[] BlueprintFixture() => File.ReadAllLines(Path.Combine(Folder, "blueprint-fixture"));
+    static int BlueprintRecipe() => int.Parse(BlueprintFixture()[0]);
+    static float SavedGuestInt() => float.Parse(BlueprintFixture()[2], System.Globalization.CultureInfo.InvariantCulture);
+
+    static void CheckInt(ScavPlayer player, float expected, string message) {
+        float actual = player.body.skills.expINT;
+        Check(Mathf.Abs(actual - expected) < 0.01f, $"blueprint XP {message} expected={expected} actual={actual}");
+    }
+
+    static Item SpawnBlueprint(ScavPlayer player, int recipe) {
+        var blueprint = Utils.Create("blueprint", player.pos, 0f);
+        blueprint.GetComponent<BlueprintScript>().recipeIndex = recipe;
+        var item = blueprint.GetComponent<Item>();
+        item.condition = 1f;
+        item.rb.gravityScale = 0f;
+        NetObjectRegistry.Server_EnsureItemIsNetworkRegistered(blueprint);
+        return item;
+    }
+
+    static IEnumerator ShareBlueprintXp(ScavPlayer host, ScavPlayer guest) {
+        int recipe = Recipes.recipes.FindIndex(r => r != null && r.INT > 0 && r.result.id != "mercscarf");
+        Check(recipe >= 0 && Skills.xpGainMult == 1f && host.body.skills.INTGainMult == 1f &&
+            guest.body.charType == 2 && guest.body.skills.INTGainMult == 0.5f, "blueprint XP fixture has a locked recipe and stock host and Dune multipliers");
+        float hostBefore = host.body.skills.expINT;
+        float guestBefore = guest.body.skills.expINT;
+        var first = SpawnBlueprint(host, recipe);
+        host.body.UseItem(first);
+        host.body.UseItem(first);
+        Check(first.condition == 0f && Recipes.recipes[recipe].INT == 0, "host item is consumed and recipe unlocks");
+        CheckInt(host, hostBefore + 30f, "host gains one grant even after retrying the same item");
+        CheckInt(guest, guestBefore + 15f, "Dune gets half from host use");
+
+        var second = SpawnBlueprint(guest, recipe);
+        Check(ItemSync.TryGetSyncInfo(second, out var sync), "registered a second physical item for the same recipe");
+        var path = Path.Combine(Folder, "blueprint-fixture");
+        File.WriteAllLines(path + ".tmp", new[] { recipe.ToString(), sync.syncId.id.ToString(), guestBefore.ToString("R", System.Globalization.CultureInfo.InvariantCulture) });
+        File.Move(path + ".tmp", path);
+        yield return Wait("blueprint-client-used");
+        yield return new WaitForSecondsRealtime(2f);
+        Check(second == null || second.condition == 0f, "guest request consumed the second item");
+        CheckInt(host, hostBefore + 60f, "host gains XP from the guest's duplicate-recipe blueprint");
+        CheckInt(guest, guestBefore + 30f, "Dune's use request and replay grant XP once on the server");
+        Signal("blueprint-server-checked");
+    }
+
+    static IEnumerator UseGuestBlueprint(ScavPlayer guest) {
+        yield return Wait("blueprint-fixture");
+        var data = BlueprintFixture();
+        int recipe = int.Parse(data[0]);
+        knetid itemId = (knetid)ushort.Parse(data[1]);
+        float before = float.Parse(data[2], System.Globalization.CultureInfo.InvariantCulture);
+        float deadline = Time.realtimeSinceStartup + 15f;
+        SyncInfo sync = null;
+        while ((!ItemSync.TryGetItemSyncInfo(itemId, out sync) || sync?.item == null ||
+            Mathf.Abs(guest.body.skills.expINT - before - 15f) >= 0.01f) && Time.realtimeSinceStartup < deadline)
+            yield return null;
+        Check(sync?.item != null && Recipes.recipes[recipe].INT == 0, "guest received the item and authoritative recipe unlock");
+        CheckInt(guest, before + 15f, "guest sees host's grant in the health snapshot");
+        guest.body.UseItem(sync.item);
+        CheckInt(guest, before + 15f, "guest use applies no local XP prediction");
+        Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_RequestUseItem, itemId, guest.netBody.netId, true);
+        Signal("blueprint-client-used");
+        yield return Wait("blueprint-server-checked");
+        CheckInt(guest, before + 30f, "guest sees one Dune grant for its own use in the health snapshot");
+    }
+
+    static IEnumerator CheckBlueprintState(ScavPlayer guest) {
+        int recipe = BlueprintRecipe();
+        float expected = Phase == "saved" ? SavedGuestInt() + 45f : 45f;
+        Check(Recipes.recipes[recipe].INT == 0, "late or returning Dune receives the blueprint list");
+        CheckInt(guest, expected, "late or returning Dune sees exactly three grants in total");
+        for (int i = 0; i < 3; i++)
+            Net.Client_Send(DeliveryMethod.ReliableOrdered, Net.CreateWriter(NetmsgId.SERVER_RequestRecipeState));
+        yield return new WaitForSecondsRealtime(2f);
+        CheckInt(guest, expected, "recipe state requests do not award XP again");
     }
 }
 [HarmonyPatch(typeof(Plugin), "Update")]

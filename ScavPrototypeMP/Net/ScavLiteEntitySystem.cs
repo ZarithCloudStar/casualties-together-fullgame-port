@@ -113,15 +113,18 @@ public struct BodyTeleportPacket : INetSerializeByMemcpy {
     public bool IsRight;
     public bool IsPiggyback;
     public knetid Piggyback;
+    public bool IsStanding;
 
     public BodyTeleportPacket(NetBody nb) {
         Position = nb.GetPosition();
         Velocity = nb.body.GetVelocity();
         RagdollTime = nb.body.shock;
         IsRight = nb.body.isRight;
-        IsPiggyback = nb.IsPiggybacking();
+        IsStanding = nb.body.standing;
+        var carrier = nb.piggybacking_on;
+        IsPiggyback = carrier != null && carrier.syncBody != null;
         if (IsPiggyback) {
-            Piggyback = nb.piggybacking_on.netId;
+            Piggyback = carrier.netId;
         }
     }
 }
@@ -150,6 +153,8 @@ public class SyncBody : PredictableEntityLogic {
     internal SyncVar<bool  > _standing;
     internal SyncVar<bool  > _isPiggyback;
     private SyncVar<knetid> _piggyback;
+    internal SyncVar<bool> _climbing;
+    internal float ClimbVelocity => ((Vector2)_velocity.Value).y;
 
     [SyncVarFlags(SyncFlags.AlwaysRollback)]
     public SyncVar<int> drng_attackCounter; // Melee, Guns
@@ -529,6 +534,10 @@ public class SyncBody : PredictableEntityLogic {
     }
 
     public void ApplyBodyTeleportPacket(BodyTeleportPacket data) {
+#if FULLGAME
+        if (data.IsPiggyback && FriendThrow.StaleCarry(nb))
+            return;
+#endif
         if (CreateCharacter()) {
 #if DEBUG
             if (log.verbose) log.devevent($"BodyTeleportPacket SB {nb}", data.Position);
@@ -537,6 +546,7 @@ public class SyncBody : PredictableEntityLogic {
             _position.Value = (data.Position);
             _velocity.Value = (data.Velocity);
             _isRight.Value = (data.IsRight);
+            _standing.Value = data.IsStanding;
             _isPiggyback.Value = (data.IsPiggyback);
             _piggyback.Value = (data.Piggyback);
 
@@ -544,10 +554,25 @@ public class SyncBody : PredictableEntityLogic {
         }
     }
     public static void ApplyBodyTeleportPacket(NetBody nb, BodyTeleportPacket data) {
+#if FULLGAME
+        if (data.IsPiggyback && FriendThrow.StaleCarry(nb))
+            return;
+        if (!data.IsPiggyback)
+            FriendThrow.NoteServerReleased(nb);
+#endif
         log.devevent($"BodyTeleportPacket NB {nb}", data.Position);
 
-        if (data.RagdollTime <= 0) {
-            nb.body.ForceStand();
+        // Clear the carry before applying the supplied pose. Normal dismount also
+        // stands and moves the rider, which would overwrite a throw's teleport.
+        if (!data.IsPiggyback && nb.piggybacking_on != null)
+            nb.StopPiggyback(true, keepPose: true);
+
+        bool wantStand = data.IsStanding && nb.body.hasLegs && !data.IsPiggyback;
+        if (nb.body.standing != wantStand) {
+            if (wantStand)
+                nb.body.ForceStand();
+            else
+                nb.body.Ragdoll();
         }
 
         nb.SetBodyPosition(data.Position);
@@ -563,8 +588,6 @@ public class SyncBody : PredictableEntityLogic {
             if (NetBody.TryGetNetBodyFromId(data.Piggyback, out var target_nb)) {
                 nb.StartPiggyback(target_nb, false, true);
             }
-        } else if (nb.piggybacking_on != null) {
-            nb.StopPiggyback();
         }
     }
 
@@ -618,7 +641,7 @@ public class SyncBody : PredictableEntityLogic {
         }
     }
 
-    internal void WriteBodyData() {
+    internal void WriteBodyData(bool? climbing = null) {
         var p = nb.GetPosition();
         _position.Value = p;
         _velocity.Value = nb.rb.velocity;
@@ -638,9 +661,12 @@ public class SyncBody : PredictableEntityLogic {
             WriteRagdollData();
         }
 
-        _isPiggyback.Value = nb.IsPiggybacking();
+        var carrier = nb.piggybacking_on;
+        _isPiggyback.Value = carrier != null && carrier.syncBody != null;
+        _climbing.Value = _standing.Value && !_isPiggyback.Value &&
+            (climbing ?? (nb.IsBodyLocal() ? nb.body.currentClimbable != null : _climbing.Value));
         if (_isPiggyback.Value) {
-            _piggyback.Value = nb.piggybacking_on.netId;
+            _piggyback.Value = carrier.netId;
         }
     }
 
@@ -651,8 +677,21 @@ public class SyncBody : PredictableEntityLogic {
         return $"SyncBody(Id: {Id})";
     }
     internal void ApplyDataToBody() {
+#if FULLGAME
+        // The carry snapshot also contains pre-throw limb poses and velocity.
+        if (_isPiggyback.Value && FriendThrow.StaleCarry(nb))
+            return;
+#endif
         var body = nb.body;
+#if FULLGAME
+        if (OptimizerMain.FarBodyEnabled?.Value == true && Net.IsClient && !Net.IsServer &&
+            FarBody.Hold(nb, _standing.Value ? _position.InterpolatedValue : _position.Value, _isPiggyback.Value)) {
+            return;
+        }
+#endif
 
+        // match bugfix2: smooth the remote look target. The raw value made the
+        // upper body/aim snap at packet rate on stairs.
         body.targetLookPos = _targetLookPos.InterpolatedValue;
         body.moveDir = (Vector2)_moveDir.Value;
         body.crouching = _crouching.Value;
@@ -664,8 +703,14 @@ public class SyncBody : PredictableEntityLogic {
                 nb.StartPiggyback(target_nb, false, true);
             }
         } else {
+#if FULLGAME
+            FriendThrow.NoteServerReleased(nb);
+#endif
             if (nb.IsPiggybacking()) {
-                nb.StopPiggyback();
+                if (_standing.Value && body.hasLegs)
+                    nb.StopPiggyback();
+                else
+                    nb.StopPiggyback(true, keepPose: true);
             }
 
             if (Net.IsServer || SharedMain.PositionIsInSimulatedChunk(nb.position)) {
@@ -694,13 +739,14 @@ public class SyncBody : PredictableEntityLogic {
                 }
 
                 {
-                    if (_standing.Value) {
+                    bool wantStand = _standing.Value && body.hasLegs;
+                    if (wantStand) {
                         body.shock = 0; // ensure that he will not get ragdolled later imidietly
                     } else {
                         body.shock = 100;
                     }
-                    if (body.standing != _standing.Value) {
-                        if (_standing.Value) {
+                    if (body.standing != wantStand) {
+                        if (wantStand) {
                             ReleaseRemoteLimbs(body);
                             body.ForceStand(); // force Stand
                         } else {
@@ -713,7 +759,8 @@ public class SyncBody : PredictableEntityLogic {
                 if (body.currentClimbable != null && !body.grounded) {
                     var grabInfo = body.currentClimbable.GetGrabInfo(body.transform.position);
                     if (grabInfo.distanceToPlayer < 1) {
-                        var predictedProgress = body.climbableProgress + (_velocity.Value.y * 0.1f);
+                        float climbVelocity = ClimbVelocity;
+                        var predictedProgress = body.climbableProgress + (climbVelocity * 0.1f);
                         // idk why im doing this, i thought i could maybe make the rope jitter less noticable but idk if everything here is necessary 
                         if (predictedProgress >= body.currentClimbable.totalLength) {
                             body.climbableProgress = body.currentClimbable.totalLength - 0.0001f;
@@ -721,8 +768,8 @@ public class SyncBody : PredictableEntityLogic {
                         } else if (predictedProgress <= 0f) {
                             body.climbVelocity = 0f;
                         } else {
-                            body.climbVelocity = _velocity.Value.y;
-                            body.climbableProgress = Mathf.Clamp01(grabInfo.pathDistance);
+                            body.climbVelocity = climbVelocity;
+                            body.climbableProgress = grabInfo.pathDistance;
                         }
                     } else if (grabInfo.distanceToPlayer > 2) {
                         body.StopClimbing();
@@ -732,7 +779,8 @@ public class SyncBody : PredictableEntityLogic {
             } else {
                 Vector2 raw = _position.Value;
                 ReleaseRemoteLimbs(nb.body);
-                nb.body.ForceStand();
+                if (body.hasLegs)
+                    nb.body.ForceStand();
                 nb.SetBodyPosition(raw);
                 EnemyMoveProbe.Note(this, EnemyMoveProbe.SimOut, raw);
             }
@@ -796,6 +844,30 @@ public struct LiquidStackPart {
 }
 
 
+internal static class SyncQuant {
+    internal static float Condition(float v) {
+        if (v <= 0f) {
+            return 0f;
+        }
+
+        float rounded = Mathf.Round(v * 100f) * 0.01f;
+        return rounded < 0.005f ? 0f : rounded;
+    }
+
+    internal static float Building(ref float peak, float hp) {
+        if (hp > peak) {
+            peak = hp;
+        }
+
+        float scale = peak > 1.5f ? peak : 1f;
+        float step = scale * 0.01f;
+        if (step < 0.0001f) {
+            step = 0.01f;
+        }
+        return Mathf.Round(hp / step) * step;
+    }
+}
+
 [EntityFlags(EntityFlags.UpdateOnClient)]
 public class SyncInfo : PredictableEntityLogic {
     public SyncInfo(EntityParams entityParams) : base(entityParams) {
@@ -810,6 +882,8 @@ public class SyncInfo : PredictableEntityLogic {
     bool poseFresh;
     // the loose byte can land while _position is still the pre-release sample.
     bool poseHold;
+    // first loose pose after a held byte: do not glide from the old ground pose.
+    bool poseReset;
     bool poseSeen;
     byte posePrevData;
 
@@ -869,6 +943,7 @@ public class SyncInfo : PredictableEntityLogic {
 
     [SyncVarFlags(SyncFlags.AlwaysRollback)]
     public SyncVar<float> condition; // aka health for buildings
+    float _conditionPeak;
 
     // Item stuff
     public SyncVar<byte> compressedboughtitemtime;
@@ -1073,10 +1148,45 @@ public class SyncInfo : PredictableEntityLogic {
 
 
     static HashSet<string> UnfoundResourceIds = new HashSet<string>();
+
+#if FULLGAME
+    // lab slim guns are nested scene objects with no standalone Resources prefab.
+    // bind the local copy the join clear kept instead of loading the wide turret.
+    static GameObject ClaimSlimTurret(Vector2 pos) {
+        CeilingTurret[] guns = UnityEngine.Object.FindObjectsOfType<CeilingTurret>(true);
+        CeilingTurret best = null;
+        float bestSqr = 9f;
+        for (int i = 0; i < guns.Length; i++) {
+            CeilingTurret gun = guns[i];
+            if (gun == null) continue;
+            if (!LayerBuildingStream.IsSlimTurret(gun)) continue;
+            BuildingEntity build = gun.GetComponent<BuildingEntity>();
+            if (build == null) build = gun.GetComponentInParent<BuildingEntity>();
+            GameObject root = build != null ? build.gameObject : gun.gameObject;
+            if (NetObjectRegistry.IsRegistered(root)) continue;
+            float sqr = ((Vector2)root.transform.position - pos).sqrMagnitude;
+            if (sqr < bestSqr) {
+                bestSqr = sqr;
+                best = gun;
+            }
+        }
+        if (best == null) return null;
+        BuildingEntity held = best.GetComponent<BuildingEntity>();
+        if (held == null) held = best.GetComponentInParent<BuildingEntity>();
+        GameObject claimed = held != null ? held.gameObject : best.gameObject;
+        claimed.transform.position = pos;
+        return claimed;
+    }
+#endif
+
     GameObject InstantiateResource(string resourceId, in Vector2 pos) {
 #if FULLGAME
         var checkpointObject = WorldSnapshotTransfer.Take(checkpointKey.Value, resourceId);
         if (checkpointObject != null) return checkpointObject;
+        if (resourceId == LayerBuildingStream.SlimTurretId) {
+            var slim = ClaimSlimTurret(pos);
+            if (slim != null) return slim;
+        }
         var laboratoryObject = EndingLabObjects.Bind(resourceId, pos);
         if (laboratoryObject != null) return laboratoryObject;
 #endif
@@ -1308,6 +1418,10 @@ public class SyncInfo : PredictableEntityLogic {
                     RemoveClientItemReplica();
                     return;
                 }
+#if FULLGAME
+                if (OptimizerMain.SyncInfoParkEnabled?.Value == true && SyncInfoPark.SkipUpdate(this))
+                    return;
+#endif
                 // a null mesh is not finished. the ignore window used to skip the only retry, so this one ignores that gate.
                 // a few hundred ms, not every tick. once go is set we stop.
                 if (go == null && tracker != null)
@@ -1324,6 +1438,10 @@ public class SyncInfo : PredictableEntityLogic {
                             }
                         }
                         ApplyPacketToObject();
+#if FULLGAME
+                        if (OptimizerMain.SyncInfoParkEnabled?.Value == true)
+                            SyncInfoPark.AfterApply(this);
+#endif
                     }
                 }
             }
@@ -1722,10 +1840,14 @@ public class SyncInfo : PredictableEntityLogic {
 
                     FloatAngle newRot = go.transform.rotation.eulerAngles.z;
                     newRot.Normalize();
+                    newRot.Degrees = Mathf.Round(newRot.Degrees);
                     _rotation.Value = newRot;
                 }
 
-                _scale.Value = go.transform.localScale;
+                Vector2 scale = go.transform.localScale;
+                scale.x = Mathf.Round(scale.x * 100f) * 0.01f;
+                scale.y = Mathf.Round(scale.y * 100f) * 0.01f;
+                _scale.Value = scale;
             }
 
             if (has_rb && !onBody) {
@@ -1742,7 +1864,7 @@ public class SyncInfo : PredictableEntityLogic {
             // stock use lambdas subtract past 0 (dressing roll, mushtail, suture). buildings keep negative health.
             if (item.condition < 0f)
                 item.condition = 0f;
-            condition.Value = item.condition;
+            condition.Value = SyncQuant.Condition(item.condition);
             favourited.Value = item.favourited;
 #if FULLGAME
             itemSwatch.Value = (byte)item.colorSwatch;
@@ -1815,7 +1937,7 @@ public class SyncInfo : PredictableEntityLogic {
 
         } else if (_buildLive && _build != null) {
             BuildingEntity b = _build;
-            condition.Value = b.GetHealth();
+            condition.Value = SyncQuant.Building(ref _conditionPeak, b.GetHealth());
 
             if (b.TryGetComponent(out TrackerBuildingEntityBackgroundified tr)) {
                 building_backgroundified.Value = tr.is_backgroundified;
@@ -1842,7 +1964,7 @@ public class SyncInfo : PredictableEntityLogic {
             } else if (go.TryGetComponent(out GrabberPlant grabber)) {
                 // tip and the bone scale, only while a player is in this chunk. the next write after they walk in carries the host tip.
                 if (GrabberPlant_Update_MultiplayerPatch.Live(go.transform.position)) {
-                    grabberplant_tipPos.Value = grabber.tipPos;
+                    GrabberPlant_Update_MultiplayerPatch.WriteTip(grabber, this);
                     GrabberPlant_Update_MultiplayerPatch.WriteScale(grabber, this);
                 }
             } else if (go.TryGetComponent(out TraderScript trader)) {
@@ -1999,6 +2121,11 @@ public class SyncInfo : PredictableEntityLogic {
         byte data = container_data1.Value;
         // first sight is a spawn, not a release. a held byte clears the hold.
         bool released = data == 0 && poseSeen && posePrevData != 0;
+        if (released) {
+            // The held item was never given a world update. Its first loose
+            // position must replace the stale pickup pose, not glide from it.
+            poseReset = true;
+        }
         if (data != 0) {
             poseHold = false;
         } else if (released && !poseFresh) {
@@ -2038,6 +2165,22 @@ public class SyncInfo : PredictableEntityLogic {
 
         float now = Time.fixedTime;
         ushort tick = Net.ServerTick;
+
+        if (poseReset) {
+            // Snap to the authoritative loose pose. The previous _poseFrom is
+            // the pickup spot and would launch the item from there.
+            _poseGlide = true;
+            _poseFrom = _poseTo = raw;
+            _poseFromAng = _poseToAng = rawAng;
+            _poseTick = tick;
+            _poseStart = now;
+            _poseDur = 0f;
+            poseReset = false;
+            pos = raw;
+            angle = rawAng;
+            return true;
+        }
+
         bool moved = _poseGlide
             && ((raw - _poseTo).sqrMagnitude > 0.0001f || Mathf.Abs(Mathf.DeltaAngle(_poseToAng, rawAng)) > 0.5f);
         if (!_poseGlide) {
@@ -2504,9 +2647,9 @@ public class SyncInfo : PredictableEntityLogic {
 
     void UpdateBuilding() {
         var b = go.GetComponent<BuildingEntity>();
-        b.SetHealth(condition, false);
+        b.SetHealth(Mathf.Max(0f, condition), false);
         // death fx lives in Update, and the client skips that Update so the loot is not rolled twice.
-        if (Net.IsClient && b.GetHealth() < 0.5f)
+        if (Net.IsClient && b.GetHealth() < 0.5f && !b.indestructible)
             BuildingEntity_Update_MultiplayerPatch.PlayDeathOnce(b);
 
         if (building_backgroundified.Value) {

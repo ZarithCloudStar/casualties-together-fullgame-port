@@ -14,6 +14,64 @@ using Random = UnityEngine.Random;
 
 namespace Together;
 
+#if FULLGAME
+// Wear is committed from the player who observed the collision. The host's
+// distant replica does not need to generate a separate physics contact.
+sealed class SawbladeWear : MonoBehaviour {
+    float readyAt;
+
+    internal static void Apply(SawbladeScript saw) {
+        if (!saw.TryGetComponent(out BuildingEntity building) || building.GetHealth() < 0.5f) return;
+        var wear = saw.GetOrAddComponent<SawbladeWear>();
+        float now = Time.unscaledTime;
+        if (now < wear.readyAt) return;
+        wear.readyAt = now + 0.35f;
+        building.SetHealth((building.GetHealth() - 10f) * 0.25f);
+        // Sleeping or offscreen host trackers need not wait for another physics tick.
+        if (NetObjectRegistry.TryGetSyncInfo(building, out var si) && si != null && !si.IsDestroyed && si.go != null)
+            si.WriteObjectIntoPacket();
+    }
+}
+
+[HarmonyPatch(typeof(SawbladeScript), "OnCollisionEnter2D")]
+static class SawbladeScript_Wear_MultiplayerPatch {
+    static bool installed;
+
+    static void Prefix(Collision2D collision, float ___limbCooldown, out Body __state) {
+        __state = null;
+        if (installed && Net.IsRunning && ___limbCooldown <= 0f &&
+            Util.TryGetBodyFromObject(collision.gameObject, out var body))
+            __state = body;
+    }
+
+    static void Postfix(SawbladeScript __instance, float ___limbCooldown, Body __state, bool __runOriginal) {
+        if (__runOriginal && __state != null && ___limbCooldown > 0f)
+            TrapClaim.SawLimbContact(__instance, __state);
+    }
+
+    static void SetNativeWear(BuildingEntity building, float value) {
+        if (!Net.IsRunning) building.SetHealth(value);
+    }
+
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+        var codes = instructions.ToList();
+        var setter = AccessTools.PropertySetter(typeof(BuildingEntity), "health");
+        var writes = setter == null ? Array.Empty<CodeInstruction>() : codes.Where(c => c.Calls(setter)).ToArray();
+        // The first pair belongs to the limb hit. The second pair is item impact wear.
+        installed = writes.Length == 4;
+        if (!installed) {
+            log.warn("[trap] sawblade wear patch skipped: unexpected health setter layout");
+            return codes;
+        }
+        var replacement = AccessTools.Method(typeof(SawbladeScript_Wear_MultiplayerPatch), nameof(SetNativeWear));
+        for (int i = 0; i < 2; i++) {
+            writes[i].opcode = OpCodes.Call;
+            writes[i].operand = replacement;
+        }
+        return codes;
+    }
+}
+#endif
 
 
 

@@ -28,6 +28,9 @@ public const string hug = "casualtiestogether_hug";
     public const string voicechat = prefix + "voicechat"; // KeyCode.V 
     public const string woundview = prefix + "woundview"; //, KeyCode.R 
     public const string push = prefix + "push"; // KeyCode.F 
+#if FULLGAME
+    public const string throwfriend = prefix + "throwfriend"; // KeyCode.F, only while carrying
+#endif
     public const string carry = prefix + "carry";  // KeyCode.O 
     public const string inventory = prefix + "inventory"; // KeyCode.I 
     public const string piggyback = prefix + "piggyback"; // KeyCode.P 
@@ -39,6 +42,9 @@ public const string hug = "casualtiestogether_hug";
         { CoopKeybinds.voicechat, KeyCode.V },
         { CoopKeybinds.woundview , KeyCode.R },
         { CoopKeybinds.push, KeyCode.F },
+#if FULLGAME
+        { CoopKeybinds.throwfriend, KeyCode.F },
+#endif
         { CoopKeybinds.hug, KeyCode.H },
         { CoopKeybinds.piggyback, KeyCode.P },
         { CoopKeybinds.carry, KeyCode.O },
@@ -227,13 +233,13 @@ public class ClientMain : MonoBehaviour {
                             var newlook = (Vector2Int16)(locbody.targetLookPos);
 
                             if (curmovedir_is_not_zero || !locbody.standing) {
-                                cansendsyncnow = current_sync_delta >= 0.035f; // faster
+                                cansendsyncnow = current_sync_delta >= 0.016f; // 60Hz while moving
                             }
 
                             if (!cansendsyncnow) {
 
                                 if (newlook != last_looktarget) {
-                                    cansendsyncnow = current_sync_delta >= 0.065f; // faster
+                                    cansendsyncnow = current_sync_delta >= 0.033f; // 30Hz look
                                 } else {
                                     if (last_movedir_thing == Vector2.zero) {
                                         if (curmovedir_is_not_zero) {
@@ -281,9 +287,23 @@ public class ClientMain : MonoBehaviour {
         }
         writer.CompressWriter();
         Net.Client_Send(DeliveryMethod.Unreliable, writer);
+        _last_sync_time = Time.realtimeSinceStartupAsDouble;
         // WRITER END;
     }
 
+    // State-changing actions (throw/piggyback/container) should not wait for the
+    // next pacing window; send the current pose and interaction flags immediately.
+    internal static void ForceCharacterSync() {
+        if (!Net.IsRunning || !Net.IsClient || Net.IsServer)
+            return;
+        if (!Net.IsConnected || !Util.IsWorldGenerated())
+            return;
+        if (!ScavPlayer.TryGetLocalNetBody(out _))
+            return;
+        Client_SendCharacterSyncPacket();
+    }
+
+    const int RagdollLimbPoseBytes = 18;
     static float _RAGDOLL_DIST_MARGIN = 0.05f * 0.05f;
     static float _RAGDOLL_ANGVEL_QUANTIZE = 100;
     public static void WriteRagdollPacket(ref LiteNetLib.Utils.NetDataWriter writer, in Body body) {
@@ -301,28 +321,35 @@ public class ClientMain : MonoBehaviour {
 
 
     public static void ReadRagdollPacket(ref LiteNetLib.Utils.NetDataReader reader, Body body, bool updateRagdollState = true) {
-        if (body == null) return;
+        if (body == null || body.limbs == null || reader.AvailableBytes != body.limbs.Length * RagdollLimbPoseBytes) return;
+        Vector2 center = default;
+        if (Net.IsServer) {
+            var torso = body.GetUpperTorso();
+            if (torso == null || torso.rb == null) return;
+            center = torso.rb.position;
+            if (!center.IsFinite()) return;
+            // Validate the complete pose before moving any limbs. An outlier can
+            // arrive while the sender and host disagree about a missing limb.
+            int start = reader.Position;
+            foreach (var limb in body.limbs) {
+                reader.Get(out Vector2 position);
+                reader.Get(out float rotation);
+                reader.SkipBytes(RagdollLimbPoseBytes - 3 * sizeof(float));
+                if (limb == null || limb.dismembered || limb.rb == null) continue;
+                if (!position.IsFinite() || !rotation.IsFinite() || (position - center).sqrMagnitude >= 100f) return;
+            }
+            reader.SetPosition(start);
+        }
         if (updateRagdollState) body.Ragdoll();
-        bool apply = true;
-        var center = body.GetUpperTorso().GetPosition();
+
         foreach (var limb in body.limbs) {
             reader.Get(out Vector2 limb_rb_position);
             reader.Get(out float limb_rb_rotation);
             reader.Get(out Vector2_4byte_200 limb_rb_velocity);
             reader.Get(out short limb_rb_angularVelocity);
 
-            if (apply && !limb.dismembered && Vector2.SqrMagnitude(limb.rb.position - limb_rb_position) > _RAGDOLL_DIST_MARGIN) {
-                if (Net.IsServer) {
-                    if (limb_rb_rotation.IsFinite() && (Vector2.SqrMagnitude(limb_rb_position - center) < 100)) {
-                    } else {
-#if !RELEASE
-                        log.sus($"{DebugHelp.GetPlayerFullDebugString(body)} something is sus about {limb} ");
-#endif
-                        apply = false;
-                        continue;
-                    }
-                }
-
+            if (limb != null && !limb.dismembered && limb.rb != null &&
+                Vector2.SqrMagnitude(limb.rb.position - limb_rb_position) > _RAGDOLL_DIST_MARGIN) {
                 // The pose is transported from limb.rb. Moving only the Transform
                 // leaves the Rigidbody2D/joints at their old positions, which makes
                 // the remote head/torso/legs visually separate until Stand() snaps
@@ -349,7 +376,7 @@ public class ClientMain : MonoBehaviour {
 
 
 
-    double _last_sync_time = 0;
+    static double _last_sync_time = 0;
     Vector2 last_movedir_thing = Vector2.zero;
     Vector2Int16 last_looktarget = new();
 
@@ -625,34 +652,6 @@ public class ClientMain : MonoBehaviour {
 
 
 
-	[ClientReceiver((byte)NetmsgId.PlayerDamageBlockRelay)]
-	static void ClientReceiver__PlayerDamageBlockRelay(knetid _, LiteNetLib.Utils.NetDataReader reader) {
-
-		reader.Get(out knetid who);
-		reader.Get(out Vector2Int pos);
-		reader.Get(out float dmg);
-
-		if (NetBody.TryGetNetBodyFromId(who, out var nb)) {
-			if (!nb.IsBodyLocal()) {
-				var blockDamage = WorldGeneration.world.GetBlockDamage(pos);
-
-				if (blockDamage == null) {
-					WorldGeneration.world.DamageBlock(pos, dmg, true, false);
-				} else {
-					var diff = dmg - blockDamage.damage;
-
-					WorldGeneration.world.DamageBlock(pos, diff, !Mathf.Approximately(blockDamage.damage, dmg), false);
-				}
-			} else {
-				// this scope does get triggered, i think of it as confirmation, but ignored
-			}
-		}
-	}
-
-
-
-
-
 	[ClientReceiver((byte)NetmsgId.CurrentPingOfAllPlayers)]
 	static void ClientReceiver__CurrentPingOfAllPlayers(knetid _, LiteNetLib.Utils.NetDataReader reader) {
 
@@ -750,13 +749,26 @@ public class ClientMain : MonoBehaviour {
             }
 #endif
 
-            if (block.block == 0) {
-                var damage = world.GetBlockDamage(pos);
-                if (damage != null) {
-                    damage.DestroySprite();
-                    world.blockDamages.Remove(damage);
+            ushort previous = blocks[pos.x, pos.y];
+            if (block.damage >= 0f) {
+                if (block.block == 0) continue;
+                // An ordered HP update also identifies the tile it belongs to.
+                if (previous != block.block) {
+                    BlockDamageAuthority.RemoveDamage(world, pos);
+                    blocks[pos.x, pos.y] = block.block;
+                    chunks.Add(chunk);
                 }
+                BlockDamageAuthority.ApplyDamage(world, pos, block.damage);
+                continue;
             }
+            if (block.damage == WorldGeneration_SetBlock_MultiplayerPatch.ChangedBlockInfo.BlockBroke && previous != 0 && previous < tiles.Length) {
+                // Play the native break once after the host commits it, with loot kept on the host.
+                BlockDamageAuthority.RemoveDamage(world, pos);
+                world.DamageBlock(pos, world.GetBlockInfo(previous).health, true, false, true);
+                continue;
+            }
+            if (previous != block.block || block.block == 0)
+                BlockDamageAuthority.RemoveDamage(world, pos);
             // SetBlockNoUpdate clamps to width/height - 2 in CU 1.0.2.
             blocks[pos.x, pos.y] = block.block;
             chunks.Add(chunk);
@@ -1031,24 +1043,20 @@ public class ClientMain : MonoBehaviour {
         reader.Get(out knetid body_netId);
         reader.Get(out BodyTeleportPacket pack);
 
-		if (NetBody.TryGetNetBodyFromId(body_netId, out var nb)) {
-            if ((nb.IsPlayer && nb.IsLocal)) {
-                if (Util.IsGeneratingWorld() || !Util.IsInWorld()) {
-                    _last_reminderpack_while_generating_received = true;
-                }
-                _last_reminderpack_while_generating = pack;
-                if (nb != null) {
-                    nb.OnReceiveSyncPacket(pack, true);
-                }
-                // its applied in finishworldgeneration
-            } else {
-                nb.OnReceiveSyncPacket(pack);
-            }
-		} else if (ScavPlayer.LocalPlayer != null && plrId == ScavPlayer.LocalPlayer.playerId && (Util.IsGeneratingWorld() || !Util.IsInWorld())) {
-            // the spawn packet beat the body. keep it so the wait can finish, apply once the body exists.
+        NetBody.TryGetNetBodyFromId(body_netId, out var nb);
+        var localPlayer = ScavPlayer.LocalPlayer;
+        if (localPlayer != null && plrId == localPlayer.playerId) {
+            // Body registration and local-player binding can arrive independently of this packet.
             _last_reminderpack_while_generating = pack;
-            _last_reminderpack_while_generating_received = true;
-            log.l("CLIENT: spawn location arrived before the body. holding it.");
+            if (SharedMain.LocalWorldIsGenerating || Util.IsGeneratingWorld() || !Util.IsInWorld()) {
+                _last_reminderpack_while_generating_received = true;
+                if (nb == null || nb.plr != localPlayer)
+                    log.l("CLIENT: spawn location arrived before the body was bound. holding it.");
+            }
+            if (nb != null && nb.plr == localPlayer)
+                nb.OnReceiveSyncPacket(pack, true);
+        } else if (nb != null) {
+            nb.OnReceiveSyncPacket(pack);
         }
 	}
 
@@ -1085,8 +1093,7 @@ public class ClientMain : MonoBehaviour {
         // LES owns standing and carrying. A delayed limb pose must not trigger either transition.
         if (nb.syncBody._standing.Value || nb.syncBody._isPiggyback.Value) return;
         reader = reader.DecompressReader();
-        const int limbPoseBytes = 18;
-        if (reader.AvailableBytes != nb.body.limbs.Length * limbPoseBytes || !nb.syncBody.AcceptRagdollPose(tick)) return;
+        if (reader.AvailableBytes != nb.body.limbs.Length * RagdollLimbPoseBytes || !nb.syncBody.AcceptRagdollPose(tick)) return;
         ReadRagdollPacket(ref reader, nb.body, updateRagdollState: false);
     }
 

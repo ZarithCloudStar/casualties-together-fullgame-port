@@ -946,7 +946,10 @@ public static class BuildingEntity_Update_MultiplayerPatch {
         // The server sends the destruction and loot; clients must not roll their own drops.
         // the skip used to drop the break particle, the dust, and AnimalDeath with them.
         if (Net.IsRunning && Net.IsClient && __instance.GetHealth() < 0.5f) {
-            PlayDeathOnce(__instance);
+            // Indestructible buildings (guards, scientists) stay at 0 health but
+            // remain live/synced; don't paint them with the death FX.
+            if (!__instance.indestructible)
+                PlayDeathOnce(__instance);
             return false;
         }
         return true;
@@ -1287,7 +1290,7 @@ public class TrackerSpiderHandler : BaseComponentTracker<SpiderHandler> {
         // make the exp thing apply to all players
         foreach (var item in NetBody.GetBodiesInRadius(og.transform.position, 32f)) {
             if (!Util.IsBodyLocal(item.body)) {// PlayerCamera.main.body already gets the exp
-                item.body.skills.AddExp(1, og.maxHealth / 100f);
+                SkillSync.HostGrant(item.body, 1, og.maxHealth / 100f);
             }
         }
     }
