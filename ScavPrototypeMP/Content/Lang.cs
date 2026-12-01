@@ -37,15 +37,32 @@ public static class Lang {
         return null;
     }
 
+    // A custom game language (for example the wiki Chinese pack) is loaded
+    // under its file name, not under the mod's own locale name. Its game keys
+    // are Chinese, but it has no casualtiestogether_* keys, so without a
+    // fallback every mod string dropped to English. Use the mod's built-in
+    // zh-CN table for those missing keys when the custom language is Chinese.
+    static bool IsChineseCustom(string locale) {
+        if (String.IsNullOrEmpty(locale) || dict.ContainsKey(locale))
+            return false;
+        return locale.IndexOf("中文", StringComparison.OrdinalIgnoreCase) >= 0
+            || locale.IndexOf("chinese", StringComparison.OrdinalIgnoreCase) >= 0
+            || locale.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal const string LocalPrefixTag = "casualtiestogether_";
     public static string Get(in string key, in bool allow_null_result = false) {
 
         string result = null;
         var locale = Locale.currentLangName ?? "EN";
 
-        if (dict.TryGetValue(locale, out var lang))
+        if (dict.TryGetValue(locale, out var lang)) {
             if (lang.TryGetValue(key, out result) && String.IsNullOrEmpty(result))
                 result = null;
+        } else if (IsChineseCustom(locale) && dict.TryGetValue("zh-CN", out var zh)) {
+            if (zh.TryGetValue(key, out result) && String.IsNullOrEmpty(result))
+                result = null;
+        }
 
         var nkey = LocalPrefixTag + key;
         if (Locale.currentLang != null) {
