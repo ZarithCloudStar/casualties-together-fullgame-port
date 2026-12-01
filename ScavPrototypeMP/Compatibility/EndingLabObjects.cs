@@ -1,5 +1,6 @@
 #if FULLGAME
 using HarmonyLib;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -36,6 +37,17 @@ internal static class EndingLabObjects {
         if (!EndingFlow.Active || !Net.IsClient || WorldGeneration.world == null || WorldGeneration.world.biomeDepth != 11) return null;
         return baked.FirstOrDefault(go => Keep(go) && !NetObjectRegistry.IsRegistered(go) &&
             SyncInfo.GetItemID(go) == resource && Vector2.Distance(go.transform.position, position) < .5f);
+    }
+    // A checkpoint client skips seed generation, so vanilla WorldGenerateTerrain
+    // never runs GenerateEntityAtPos(Vector2.one * .5f, "Special/EndLab") there.
+    // The snapshot restores the Item/BuildingEntity children; the DOSPAWN scene
+    // (EndLabScript, scientist, doors, surgical device) has to be spawned here.
+    internal static IEnumerator SpawnCheckpointScene(WorldGeneration world) {
+        if (!EndingFlow.Active || !Net.IsClient || world.biomeDepth != 11 || EndLabScript.instance != null) yield break;
+        foreach (Transform child in Resources.Load<GameObject>("Special/EndLab").transform)
+            if (child.name == "DOSPAWN") Object.Instantiate(child.gameObject, child.localPosition, child.localRotation);
+        yield return null; // EndLabScript.Start runs before the escape state is applied
+        log.l($"[ending] checkpoint client spawned laboratory scene lab={EndLabScript.instance != null}");
     }
 }
 [HarmonyPatch(typeof(EndLabScript), "Awake")]

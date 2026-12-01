@@ -405,6 +405,8 @@ internal static class WorldSnapshotTransfer {
             if (Failed || !CurrentLoad(world, owner, token)) yield break;
             yield return RunClientPhase(() => Restore(received), "恢复世界对象", world, owner, token);
             if (Failed || !CurrentLoad(world, owner, token)) yield break;
+            yield return RunClientPhase(() => EndingLabObjects.SpawnCheckpointScene(world), "恢复实验室", world, owner, token);
+            if (Failed || !CurrentLoad(world, owner, token)) yield break;
 #if TESTING
             WorldCheckpointRegression.RecordApplied(received);
 #endif

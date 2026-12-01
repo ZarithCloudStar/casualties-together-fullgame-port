@@ -194,6 +194,10 @@ internal static partial class EndingFlow {
             }
         }
         LabEscapeVisuals(lab);
+        // Vanilla Update (replaced above) holds these on the local body during the escape.
+        if (DuringEscape && ScavPlayer.LocalPlayer?.body is { alive: true } escapee) {
+            escapee.focusedLevel = 100f; escapee.horrifiedLevel = 40f; escapee.adrenaline = Mathf.Max(escapee.adrenaline, 60f);
+        }
         return false;
     }
     static partial void LabEscapeVisuals(EndLabScript lab);
