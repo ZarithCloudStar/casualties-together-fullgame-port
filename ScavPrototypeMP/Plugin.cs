@@ -284,6 +284,12 @@ namespace Together {
 #endif
             }
 
+            originalMaximumDeltaTime = Time.maximumDeltaTime;
+            stepCapEnabled = Config.Bind("Physics", "StepCap", true,
+                "Limit physics catch-up and compensate local standing movement. Applies in host, client, and single-player sessions. Restart the game after changing this setting.").Value;
+            if (!stepCapEnabled)
+                RestoreMaximumDeltaTime();
+
             try {
                 DoHarmonyPatchAll(harmony);
             } catch (Exception e) {
@@ -385,9 +391,18 @@ namespace Together {
             //harmony.PatchAll(); // i can do later: harmony.UnpatchSelf();
 
             foreach (var patch in patchTypes) {
+                bool isLocalWalkPatch = patch.DeclaringType == typeof(LocalWalk);
+                if (isLocalWalkPatch && !stepCapEnabled)
+                    continue;
+
                 try {
                     harmony.PatchAll(patch);
                 } catch (Exception ex) {
+                    if (isLocalWalkPatch) {
+                        stepCapEnabled = false;
+                        RestoreMaximumDeltaTime();
+                        LocalWalk.Note(0f, 0f);
+                    }
                     log.LogError($"Failed to patch: {patch.Name}: {ex.Message}");
                 }
             }
@@ -447,7 +462,12 @@ namespace Together {
             log.LogInfo($"Invoked main {MyPluginInfo.PLUGIN_GUID} function, 1s...");
         }
 
+        private void OnDisable() {
+            RestoreMaximumDeltaTime();
+        }
+
         private void OnDestroy() {
+            RestoreMaximumDeltaTime();
             try {
                 OptimizerMain.Shutdown();
             } catch (Exception e) { }
@@ -1209,8 +1229,14 @@ namespace Together {
 #endif
 
 
+        private float originalMaximumDeltaTime;
+        private bool stepCapApplied;
+        private bool stepCapEnabled;
+        private double physicsClock;
         private float nextDuneBite;
         private void Update() {
+            if (stepCapEnabled && SUCCESFULLY_INITIALIZED)
+                CapPhysicsCatchUp();
             SessionLog.Heartbeat();
             FrameBuckets.NoteFrame(Time.unscaledDeltaTime);
             long tick = FrameBuckets.Start();
@@ -1227,6 +1253,7 @@ namespace Together {
 #endif
             SaveCurrentLayerExit.TickTestHook();
             SaveCurrentLayerExit.TickLoadTestHook();
+            FriendThrow.Tick();
 #endif
             PlayerCheckpoint.Tick();
             TorchWet.Tick();
@@ -1237,11 +1264,34 @@ namespace Together {
             UI.TeammateList.TeammateListHost.Tick();
             CraftCommit.Tick();
             MoveCommit.Tick();
+            SkillSync.TickFlush();
             FrameBuckets.Add(FrameBuckets.IdTick, tick);
             ChunkSleep.Tick();
             HostPhysProbe.Tick();
             BagSleep.Tick();
             OptimizerMain.Tick();
+        }
+
+        private void RestoreMaximumDeltaTime() {
+            if (!stepCapApplied)
+                return;
+            Time.maximumDeltaTime = originalMaximumDeltaTime;
+            stepCapApplied = false;
+            physicsClock = 0d;
+            LocalWalk.Note(0f, 0f);
+        }
+
+        private void CapPhysicsCatchUp() {
+            double now = Time.realtimeSinceStartupAsDouble;
+            float real = physicsClock == 0d ? 0f : (float)(now - physicsClock);
+            physicsClock = now;
+            float step = Time.fixedDeltaTime;
+            if (step < 0.01f)
+                step = 0.02f;
+            float cap = Mathf.Clamp(real, step, 2f * step);
+            Time.maximumDeltaTime = cap;
+            stepCapApplied = true;
+            LocalWalk.Note(real, cap);
         }
 
         private void FixedUpdate() {

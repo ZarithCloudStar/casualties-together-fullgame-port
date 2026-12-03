@@ -149,6 +149,10 @@ internal static partial class EndingFlow {
         if (lab == null || escapePresentation == lab) return;
         if (lab.scientistAnim == null || lab.surgicalDevice == null) return;
         escapePresentation = lab;
+        // A load without leaving the game keeps these from the previous lab;
+        // a stale entranceFadeApplied skips EntranceFade, so nobody sends EntranceReady.
+        roomApplied = entranceNotified = localExitFalling = false;
+        entranceFadeApplied = surgeryPresentation = exitPresentation = false;
         Time.timeScale = 1f;
         if (PlayerCamera.main != null) PlayerCamera.main.curTimeScale = PlayerCamera.SpeedType.Normal;
         lab.StopAllCoroutines(); lab.doingEscape = true;

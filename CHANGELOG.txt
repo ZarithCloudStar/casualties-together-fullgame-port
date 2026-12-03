@@ -7,6 +7,14 @@ KNOWN ISSUES:
  - This mod is ass :crying_emoji:
  
 
+ --- 5.5.6-cu-port-nogce --- 03.12.2026 --- 跟进 fullgame 5.5.6 ---
+- 上游同步
+	合并 fullgame 5.5.6-cu-port 源码：FriendThrow 扔队友（房规 ThrowFriends，默认开）、发送节流（移动 60Hz / 看方向 30Hz / 静止 10Hz）、字段量化（旋转/缩放/condition/建筑 HP）、物理追帧上限（StepCap 默认开，卡帧最多补 2 个 fixed step）、SyncInfoPark/FarBody 远处剔除（默认开）、Dune XP passive-skill 中继、容器锁死与同步写失败保护、窄炮台/蜘蛛 IK、物品 held→loose 首帧位置修正、楼梯/朝向修复、蓝图 XP 全队共享与迟入补发、水晶层加载、抓缠草/菇 60Hz tip、实验室检查点 PR #3。
+- 保留
+	together-nogce 既有修复：建筑血量下限与 0 血销毁/掉落、BagSleep 医疗小游戏物品、钻探舱维修套件、健身切换、实验室手术门、逃逸 focused moodle、中文回退、队友面板、准备提醒。
+- 版本
+	ModVersion/NetworkVersion 均提升为 5.5.6-cu-port-nogce；与上游 fullgame 5.5.6-cu-port 及旧版不能混房。
+
  --- 未发布联机修复 --- 01.12.2026 --- 联机修复 ---
 - 绷带/医疗小游戏
 	BagSleep 不再休眠正在医疗小游戏使用的物品；绷带、淤伤包等耗尽时会当场碎裂并结束小游戏，不再退出治疗界面后消失或无限治疗。

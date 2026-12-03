@@ -181,6 +181,7 @@ public static class PlayerCheckpoint {
             SaveSystem_HasSave_MultiplayerPatch.force = true;
             camera.body = plr.body;
             SaveSystem_LoadGame_MultiplayerPatch.ForceLoad();
+            RecipeProgress.RestoreBlueprintXp(saved, plr);
 
             // stock leaves a second item for the same slot loose at this spot. the spawn move does not bring those along.
             EndGearCapture(plr);
@@ -281,12 +282,13 @@ public static class PlayerCheckpoint {
     }
 
     // the first-craft payout is per player. the stock recipe flags in the file are one global table.
-    internal static void StampCrafted(string folder, List<int> crafted) {
+    internal static void StampCrafted(string folder, NetBody body) {
         var path = Path.Combine(folder, "save.sv");
         if (!File.Exists(path))
             return;
         try {
             var root = JObject.Parse(SaveSystem.Unzip(File.ReadAllBytes(path)));
+            var crafted = body.RecipesHasCrafterBefore;
             if (crafted != null) {
                 var arr = new JArray();
                 for (int i = 0; i < crafted.Count; i++)
@@ -296,6 +298,7 @@ public static class PlayerCheckpoint {
             var intel = RecipeProgress.CaptureForSave();
             if (intel != null)
                 root["sharedRecipeINT"] = JArray.FromObject(intel);
+            RecipeProgress.StampBlueprintXp(root, body.plr);
             File.WriteAllBytes(path, SaveSystem.Zip(root.ToString(Newtonsoft.Json.Formatting.None)));
         } catch (Exception e) {
             log.error($"PlayerCheckpoint.StampCrafted\n{e}");
@@ -360,6 +363,25 @@ public static class PlayerCheckpoint {
         clientCrafted.Clear();
         LocalNetBody()?.RecipesHasCrafterBefore.Clear();
         ApplyLocalCraftMarkers();
+    }
+
+    // Mindwipe resets the victim's "made before" table, not the whole team's.
+    // On the host every player shares the same static Recipes list, so clear
+    // the authoritative per-body set and let ApplyLocalCraftMarkers project it.
+    internal static void ClearLocalCrafted() {
+        if (Net.IsClient) { ClearClientCrafted(); return; }
+        NetBody nb = LocalNetBody();
+        if (nb == null) return;
+        nb.RecipesHasCrafterBefore?.Clear();
+        ApplyLocalCraftMarkers();
+    }
+
+    internal static void ClearCrafted(NetBody nb) {
+        if (nb == null) return;
+        nb.RecipesHasCrafterBefore?.Clear();
+        if (!Net.IsServer) return;
+        if (nb.plr != null && nb.plr.IsLocal) ApplyLocalCraftMarkers();
+        else SendCrafted(nb);
     }
 
     static NetBody LocalNetBody() {

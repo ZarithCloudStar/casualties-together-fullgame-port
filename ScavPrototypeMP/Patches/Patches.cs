@@ -1,4 +1,4 @@
-﻿using CasualtiesTogetherUtils;
+using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteNetLib;
 using System;
@@ -209,7 +209,7 @@ if (!body.alive) { // cant vomit cuz ded
 return false;
 }
 
-if (body.TryGetNetBody(out var pb)) {
+if (body.TryGetNetBody(out var pb) && pb.syncBody != null) {
 if (Net.IsServer) {
 AnnounceVomit(pb.netId, isblood);
 }
@@ -622,9 +622,42 @@ static void Postfix(Body __instance, ref bool __state) {
 __instance.inWater = __state;
 // ragdoll (!standing) clears ExperimentSit here - milky riders reassert sit; others stay cleared
 NetBody.ApplyPiggybackCarryPose(__instance);
+
+if (!Net.IsRunning || __instance.IsBodyLocal() || !__instance.TryGetNetBody(out var nb) || !nb.IsPlayer || nb.syncBody == null)
+return;
+
+// A replica can be waiting for the climbable to stream in. Its animation follows
+// the climber's state independently of the local climbable lookup.
+bool climbing = __instance.standing && nb.syncBody._climbing.Value;
+__instance.bodyAnimator.SetBool("climbing", climbing);
+__instance.armsAnimator.SetBool("climbing", climbing);
+if (climbing) {
+float speed = nb.syncBody.ClimbVelocity;
+__instance.bodyAnimator.SetFloat("UpSpeed", speed);
+__instance.armsAnimator.SetFloat("UpSpeed", speed);
+}
 }
 }
 
+
+#if FULLGAME
+[HarmonyPatch(typeof(Body), "HandleGroundedState")]
+static class Body_HandleGroundedState_ClearStaleHazard {
+    static void Prefix(Body __instance) {
+        if (!Net.IsRunning) return;
+
+        // HandleGroundedState only replaces standingOn when its own ground probe
+        // finds a typed block. Standing on an untyped bottom building, or briefly
+        // losing the ground probe, leaves the previous hot/toxic BlockInfo alive,
+        // so radiation and leg damage keep ticking after leaving the hazard.
+        // Clear it before the native probe; a real hot/toxic block will set it
+        // again in the same call, while untyped/absent ground stays neutral.
+        BlockInfo surface = __instance.standingOn;
+        if (surface != null && (surface.hot || surface.toxicity > 0f))
+            __instance.standingOn = null;
+    }
+}
+#endif
 
 [HarmonyPatch(typeof(Body), nameof(Body.Update))]
 public static class Body_Update_MultiplayerPatch {
@@ -719,9 +752,10 @@ body.attackCooldown -= Time.deltaTime * 0.05f; // speed it up a bit for remote p
 
 var standingOn = body.standingOn;
 
-//OG: Body.Update V5t4   im checking if its actually the local body doing this
 if (body.grounded && standingOn != null && standingOn.toxicity > 0f) {
+#if !FULLGAME
 body.radiationSickness += standingOn.toxicity * Time.deltaTime;
+#endif
 PlayerCamera_SetIrradiateIntensity_MultiplayerPatch.RealSetIrradiateIntensity(npc, standingOn.toxicity * 0.25f);
 }
 }

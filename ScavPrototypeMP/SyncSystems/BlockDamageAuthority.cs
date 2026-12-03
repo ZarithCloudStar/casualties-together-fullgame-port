@@ -1,24 +1,19 @@
 using System;
 using System.Globalization;
-using HarmonyLib;
 using UnityEngine;
 
 namespace Together;
 
-// The host applies the block damage the client reports, not its own recomputation, which can differ and left the
-// host block healthier, so a resync restored it after the client broke it. The figure is bounded by a multiple of the host's own.
+// Preserve the bounded swing estimate while the host owns the accumulated damage and the break.
 internal static class BlockDamageAuthority {
     const float MaxClientToHostRatio = 3f;
     const float MaxBlockDamage = 2000f;
     const float LogDifferenceFraction = 0.01f;
 
-    // set while the client applies damage the host relayed, which is not damage this player dealt
-    public static bool ApplyingRelayedDamage;
     static float localBlockDamageThisSwing;
 
     public static void RecordLocalDamage(float damage) {
-        if (Net.IsClient && !ApplyingRelayedDamage)
-            localBlockDamageThisSwing += damage;
+        localBlockDamageThisSwing += damage;
     }
 
     // damage the world applied since the last swing (an explosion, say) must not ride along with this swing
@@ -45,12 +40,25 @@ internal static class BlockDamageAuthority {
     }
 
     static string Format(float value) => value.ToString("0.####", CultureInfo.InvariantCulture);
-}
 
-[HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.DamageBlock), new Type[] { typeof(Vector2Int), typeof(float), typeof(bool), typeof(bool), typeof(bool) })]
-public static class WorldGenerationDamageBlockAuthorityPatch {
-    public static void Postfix(float dmg) {
-        if (Net.IsRunning)
-            BlockDamageAuthority.RecordLocalDamage(dmg);
+    internal static void RemoveDamage(WorldGeneration world, Vector2Int pos) {
+        var damage = world.GetBlockDamage(pos);
+        if (damage == null) return;
+        damage.DestroySprite();
+        world.blockDamages.Remove(damage);
+    }
+
+    internal static void ApplyDamage(WorldGeneration world, Vector2Int pos, float amount) {
+        var damage = world.GetBlockDamage(pos);
+        if (damage == null) {
+            if (world.blockDamages.Count >= 128) {
+                world.blockDamages[0].DestroySprite();
+                world.blockDamages.RemoveAt(0);
+            }
+            damage = new BlockDamage { pos = pos };
+            world.blockDamages.Add(damage);
+        }
+        damage.damage = amount;
+        damage.UpdateSprite();
     }
 }

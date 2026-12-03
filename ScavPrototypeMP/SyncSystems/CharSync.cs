@@ -21,6 +21,7 @@ public bool offHand;
 public bool standing;
 public bool is_piggyback;
 public knetid piggyback;
+public bool climbing;
 
 public Vector2 pos;
 public Vector2 targetLookPos;
@@ -32,7 +33,7 @@ public Vector2_4byte_200 velocity;
 
 
 public void WritePiggyback(NetBody b) {
-is_piggyback = b.piggybacking_on != null;
+is_piggyback = b.piggybacking_on != null && b.piggybacking_on.syncBody != null;
 if (is_piggyback) {
 piggyback = b.piggybacking_on.netId;
 }
@@ -47,6 +48,7 @@ WritePiggyback(pb);
 
 var body = pb.body;
 standing = body.standing && !is_piggyback;
+climbing = standing && body.currentClimbable != null;
 
 pos = pb.GetPosition();
 targetLookPos = body.targetLookPos;
@@ -172,7 +174,7 @@ body.climbVelocity = 0f;
 body.climbVelocity = 0f;
 } else {
 body.climbVelocity = targetvel.y;
-body.climbableProgress = Mathf.Clamp01(gi.pathDistance);
+body.climbableProgress = gi.pathDistance;
 }
 } else if (gi.distanceToPlayer > 2) {
 body.StopClimbing();
@@ -185,7 +187,7 @@ body.sleeping = false;
 
 
 if (Net.IsServer) {
-nb.syncBody.WriteBodyData();
+nb.syncBody.WriteBodyData(climbing);
 }
 
 }

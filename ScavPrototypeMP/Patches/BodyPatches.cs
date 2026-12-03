@@ -1,7 +1,8 @@
-﻿using CasualtiesTogetherUtils;
+using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteEntitySystem;
 using LiteNetLib;
+using LiteNetLib.Utils;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -9,6 +10,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Unity.VisualScripting;
 using UnityEngine;
@@ -97,12 +99,15 @@ public static class MindwipeScript_WipeRoutine_MultiplayerPatch {
         body.skills.expINT = 0f;
         body.skills.UpdateExpBoundaries();
 
+        // Vanilla clears Recipes.recipes[i].hasMadeBefore on the wiped body's
+        // client. In MP that table is a per-player projection, so clear the
+        // victim's authoritative set (and push the empty set to them).
+        if (Net.IsServer && body.TryGetNetBody(out var wiped))
+            PlayerCheckpoint.ClearCrafted(wiped);
+        else if (Net.IsClient && body.IsBodyLocal())
+            PlayerCheckpoint.ClearClientCrafted();
+
         if (body.IsBodyLocal()) {
-            // idk maann, let the server keep the recipes ig
-            if (Net.IsClient)
-                foreach (Recipe recipe in Recipes.recipes) {
-                    recipe.hasMadeBefore = false;
-                }
             MusicManager.main.StopSong();
             var vign = GameObject.Instantiate(Resources.Load("Special/MindwipeVignette"), PlayerCamera.main.mainCanvas.transform) as GameObject;
             vign.transform.SetAsFirstSibling();
@@ -176,9 +181,227 @@ static class Skills_UpdateExpBoundaries_MultiplayerPatch {
 
 
 [HarmonyPatch(typeof(Skills), nameof(Skills.AddExp))]
-static class Skills_AddExp_MultiplayerPatch {
-    static void Prefix(Skills __instance, int stat, float xp) {
+internal static class SkillSync {
+    const string MessageName = "together.passive-skill";
+    const float FlushGap = 0.5f;
+    const float GrantCap = 5000f;
+    const float DedupeWindow = 2f;
 
+    struct ExpState {
+        public ScavPlayer owner;
+        public float before;
+        public int level;
+    }
+
+    struct Stamp {
+        public int stat;
+        public float amount;
+        public float until;
+    }
+
+    static readonly ConditionalWeakTable<Skills, List<Stamp>> recentHostGrants = new();
+    static readonly float[] pending = new float[3];
+    static ScavPlayer pendingOwner;
+    static Skills pendingSkills;
+    static Skills hostAwardSkills;
+    static bool hostAwardMayBePredicted;
+    static float nextFlush;
+    static bool registered;
+
+    [CTPostInit]
+    static void Register() {
+        if (registered) return;
+        Multiplayer.RegisterCustomServerReceiver(MessageName, OnPassiveSkill);
+        registered = true;
+    }
+
+    internal static void Reset() {
+        ClearPending();
+        recentHostGrants.Clear();
+    }
+
+    static void ClearPending() {
+        Array.Clear(pending, 0, pending.Length);
+        pendingOwner = null;
+        pendingSkills = null;
+    }
+
+    internal static void TickFlush() {
+        if (pendingSkills != null && Time.unscaledTime >= nextFlush)
+            Flush();
+    }
+
+    // Preserve vanilla presentation on the host and client prediction of host awards.
+    internal static void AllowHostVanilla(Body body, int stat, Action award, bool forceHealth = true, bool clientPredicted = true) {
+        Skills skills = body.skills;
+        Skills previous = hostAwardSkills;
+        bool previousPredicted = hostAwardMayBePredicted;
+        bool sync = forceHealth && Net.IsRunning && Net.IsServer && skills != null;
+        float before = sync ? ExpOf(skills, stat) : 0f;
+        hostAwardSkills = skills;
+        hostAwardMayBePredicted = clientPredicted;
+        try {
+            award();
+        } finally {
+            hostAwardSkills = previous;
+            hostAwardMayBePredicted = previousPredicted;
+        }
+        if (sync && ExpOf(skills, stat) > before && body.TryGetNetBody(out var nb))
+            MedicalSync.ForceHealth(nb);
+    }
+
+    internal static void HostGrant(Body body, int stat, float xp, bool forceHealth = true, bool clientPredicted = true) {
+        if (body == null || body.skills == null || !ValidGrant(xp)) return;
+        AllowHostVanilla(body, stat, () => body.skills.AddExp(stat, xp), forceHealth, clientPredicted);
+    }
+
+    static bool Prefix(Skills __instance, int stat, float xp, out ExpState __state) {
+        __state = default;
+        if (!Net.IsRunning || stat < 0 || stat > 2) return true;
+
+        ScavPlayer owner = FindOwner(__instance);
+        if (owner == null) return true;
+
+        bool hostAward = hostAwardSkills == __instance;
+        bool swingAward = Body_Attack_MultiplayerPatch.IsSwingXp(__instance, stat);
+        if (Net.IsServer && !owner.IsLocal) {
+            if (hostAward || swingAward) {
+                bool applied = ApplyQuiet(__instance, stat, xp);
+                if (applied && hostAward && hostAwardMayBePredicted)
+                    RememberHostGrant(__instance, stat, xp);
+            }
+            return false;
+        }
+
+        if (Net.IsConnected && Net.IsClient && owner.IsLocal && !hostAward && !swingAward) {
+            __state.owner = owner;
+            __state.before = ExpOf(__instance, stat);
+            __state.level = LevelOf(__instance, stat);
+        }
+        return true;
+    }
+
+    static void Postfix(Skills __instance, int stat, ExpState __state, bool __runOriginal) {
+        if (!__runOriginal || __state.owner == null) return;
+
+        // Vanilla overwrites its XP argument with the scaled grant. Recover the base
+        // from the bar delta so Dune's 0.5 INT multiplier is applied once on the host.
+        float multiplier = Skills.xpGainMult * StatMultiplier(__instance, stat);
+        if (multiplier <= 0f || !Util.IsFinite(multiplier)) return;
+        float gained = (ExpOf(__instance, stat) - __state.before) / multiplier;
+        if (!ValidGrant(gained)) return;
+
+        if (pendingOwner != __state.owner || pendingSkills != __instance) {
+            ClearPending();
+            pendingOwner = __state.owner;
+            pendingSkills = __instance;
+            nextFlush = Time.unscaledTime + FlushGap;
+        }
+        pending[stat] += Mathf.Min(gained, GrantCap);
+        if (gained >= 1f || LevelOf(__instance, stat) > __state.level)
+            Flush();
+    }
+
+    static ScavPlayer FindOwner(Skills skills) {
+        var local = ScavPlayer.LocalPlayer;
+        if (local != null && local.body != null && local.body.skills == skills)
+            return local;
+        foreach (var pair in ScavPlayer.BodyToPlayerDict) {
+            if (pair.Key != null && pair.Key.skills == skills)
+                return pair.Value;
+        }
+        return null;
+    }
+
+    static float ExpOf(Skills skills, int stat) => stat switch {
+        0 => skills.expSTR,
+        1 => skills.expRES,
+        _ => skills.expINT,
+    };
+
+    static int LevelOf(Skills skills, int stat) => stat switch {
+        0 => skills.STR,
+        1 => skills.RES,
+        _ => skills.INT,
+    };
+
+    static float StatMultiplier(Skills skills, int stat) => stat switch {
+        0 => skills.STRGainMult,
+        1 => skills.RESGainMult,
+        _ => skills.INTGainMult,
+    };
+
+    static bool ValidGrant(float xp) => xp > 0f && Util.IsFinite(xp);
+
+    static void Flush() {
+        if (Net.IsConnected && Net.IsClient && pendingOwner == ScavPlayer.LocalPlayer &&
+            pendingOwner != null && pendingOwner.body != null && pendingOwner.body.skills == pendingSkills) {
+            var writer = Multiplayer.CreateNamedWriter(MessageName);
+            writer.Put(Mathf.Min(pending[0], GrantCap));
+            writer.Put(Mathf.Min(pending[1], GrantCap));
+            writer.Put(Mathf.Min(pending[2], GrantCap));
+            Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
+        }
+        ClearPending();
+    }
+
+    static void OnPassiveSkill(ScavPlayer player, NetDataReader reader) {
+        if (!Net.IsServer || player == null || player.IsLocal || player.body == null ||
+            player.body.skills == null || reader.AvailableBytes != 3 * sizeof(float)) return;
+
+        Skills skills = player.body.skills;
+        bool changed = false;
+        for (int stat = 0; stat < pending.Length; stat++) {
+            float xp = reader.GetFloat();
+            if (ValidGrant(xp) && xp <= GrantCap && !ConsumeHostGrant(skills, stat, xp))
+                changed |= ApplyQuiet(skills, stat, xp);
+        }
+        if (changed)
+            MedicalSync.ForceHealth(player.netBody);
+    }
+
+    static bool ApplyQuiet(Skills skills, int stat, float xp) {
+        if (!ValidGrant(xp)) return false;
+        xp *= Skills.xpGainMult;
+        xp *= StatMultiplier(skills, stat);
+        if (!ValidGrant(xp)) return false;
+
+        switch (stat) {
+            case 0:
+                skills.expSTR += xp;
+                skills.CheckForLevelUp(ref skills.STR, skills.expSTR, ref skills.maxSTR);
+                break;
+            case 1:
+                skills.expRES += xp;
+                skills.CheckForLevelUp(ref skills.RES, skills.expRES, ref skills.maxRES);
+                break;
+            case 2:
+                skills.expINT += xp;
+                skills.CheckForLevelUp(ref skills.INT, skills.expINT, ref skills.maxINT);
+                break;
+        }
+        return true;
+    }
+
+    static void RememberHostGrant(Skills skills, int stat, float xp) {
+        if (xp < 1f || xp > GrantCap) return;
+        var grants = recentHostGrants.GetOrCreateValue(skills);
+        float now = Time.unscaledTime;
+        grants.RemoveAll(grant => grant.until < now);
+        grants.Add(new Stamp { stat = stat, amount = xp, until = now + DedupeWindow });
+    }
+
+    static bool ConsumeHostGrant(Skills skills, int stat, float xp) {
+        if (xp < 1f || !recentHostGrants.TryGetValue(skills, out var grants)) return false;
+        float now = Time.unscaledTime;
+        grants.RemoveAll(grant => grant.until < now);
+        for (int i = 0; i < grants.Count; i++) {
+            var grant = grants[i];
+            if (grant.stat != stat || Mathf.Abs(grant.amount - xp) >= 0.05f) continue;
+            grants.RemoveAt(i);
+            return true;
+        }
+        return false;
     }
 }
 
@@ -226,7 +449,7 @@ static class Body_Jump_MultiplayerPatch {
 
         }
         if (Net.IsServer) {
-            if (__instance.TryGetComponent(out NetBody nb)) {
+            if (__instance.TryGetComponent(out NetBody nb) && nb.syncBody != null) {
                 
                 var writer = Net.CreateWriter(NetmsgId.CLIENT_PlayerJumpRelay);
                 writer.Put(nb.netId);
@@ -387,7 +610,7 @@ public static bool ShouldKeepLayerXOffset() => !Util.GameIsFull() && Multiplayer
                 }
 #endif
                 foreach (var item in NetBody.all_instances) {
-                    if (item.IsPlayer && !item.IsBodyLocal()) {
+                    if (item.IsPlayer && !item.IsBodyLocal() && item.syncBody != null) {
 #if FULLGAME
                         if (Util.GameIsFull() && item.plr.ServerPlayerState.spawn_placement_completed) continue;
 #endif
@@ -1154,7 +1377,7 @@ static class FacialExpression_Update_MultiplayerPatch {
                     var curEye = data.GetFrozenEye(index, doBackEye);
                     data.SetPausedEye(curEye);
 
-                    if (Multiplayer.IsNetworkActiveAndIsServer() && body.TryGetNetBody(out var nb)) {
+                    if (Multiplayer.IsNetworkActiveAndIsServer() && body.TryGetNetBody(out var nb) && nb.syncBody != null) {
                         var writer = Multiplayer.CreateNamedWriter("FacePause");
                         writer.Put(nb.netId);
                         writer.Put(index);

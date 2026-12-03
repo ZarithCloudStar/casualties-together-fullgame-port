@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using Together;
 using CasualtiesTogetherUtils;
 using LiteNetLib;
@@ -986,7 +986,7 @@ internal static class TraderScript_TryPurchase_MultiplayerPatch {
             } else {
                 trader.talker.Talk(Locale.GetCharacter("traderbuy", trader.character));
                 buyer.happiness += 0.75f;
-                buyer.skills.AddExp(2, 1f);
+                SkillSync.HostGrant(buyer, 2, 1f);
             }
             if (titem.info.HasTag("dressing")) {
                 tracker.og.freeDressing = false;
@@ -1156,9 +1156,6 @@ public static class TraderScript_MeetPlayer_MultiplayerPatch {
         }
         trader.reputation = reputation;
         trader.hostility = hostility;
-#if FULLGAME
-        MultiplayerAchievements.TraderReputationChanged(impressionOwner, 0f, reputation);
-#endif
         tt.og.freeDressing = freeDressing;
         if (freeDressing && trader.items != null && !trader.items.Exists(x => x != null && x.id == "bandage")) {
             trader.items.Add(new TraderItem {
@@ -1172,6 +1169,9 @@ public static class TraderScript_MeetPlayer_MultiplayerPatch {
         Traverse.Create(trader).Field("sitTime").SetValue(Time.time);
         trader.startedConvo = true;
         trader.standTarget = UnityEngine.Random.Range(0.9f, 1f);
+#if FULLGAME
+        MultiplayerAchievements.TraderReputationChanged(impressionOwner, 0f, reputation);
+#endif
         return true;
     }
 

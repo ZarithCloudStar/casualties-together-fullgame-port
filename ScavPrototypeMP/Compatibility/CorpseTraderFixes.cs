@@ -117,7 +117,7 @@ internal static class TraderMoodEffects {
                 if (!killer && !witness) continue;
                 // XP belongs to the recorded killer independently of visibility.
                 // Mood, cry and dialogue require witnessing, including for killers.
-                if (killer) body.skills.AddExp(1, 60f);
+                if (killer) SkillSync.HostGrant(body, 1, 60f, forceHealth: false);
                 if (witness) ApplyDeath(body, true);
                 MedicalSync.Server_QueueSendCharacterHealth(player.netBody, true);
                 log.l($"[trader-mood] death player={player.playerName} killer={killer} witness={witness} dune={body.charType == 2} distance={Vector2.Distance(body.transform.position, trader.transform.position):0.##}");

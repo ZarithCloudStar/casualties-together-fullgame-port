@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using CasualtiesTogetherUtils;
 using HarmonyLib;
@@ -1197,7 +1197,7 @@ public static class CraftCommit {
             if (!pb.RecipesHasCrafterBefore.Contains(recipe.index)) {
                 pb.RecipesHasCrafterBefore.Add(recipe.index);
                 pb.body.happiness += 1f;
-                pb.body.skills.AddExp(2, 10f);
+                SkillSync.HostGrant(pb.body, 2, 10f);
             }
             PlayerCheckpoint.SendCrafted(pb);
         }

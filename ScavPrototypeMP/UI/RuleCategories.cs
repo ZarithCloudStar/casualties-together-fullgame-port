@@ -51,7 +51,11 @@ public static class RuleCategories {
             nameof(MultiplayerGameRules.LastStandAllowed), nameof(MultiplayerGameRules.SpectateWhileUnconscious),
             nameof(MultiplayerGameRules.AllowSpectatorFreecam)),
         new Category("coop", "Teamwork and Carrying",
-            nameof(MultiplayerGameRules.AllowPush), nameof(MultiplayerGameRules.AlwaysAllowCarry),
+            nameof(MultiplayerGameRules.AllowPush),
+#if FULLGAME
+            nameof(MultiplayerGameRules.ThrowFriends),
+#endif
+            nameof(MultiplayerGameRules.AlwaysAllowCarry),
             nameof(MultiplayerGameRules.PiggybackMaxStack), nameof(MultiplayerGameRules.PiggybackWeightMultiplier),
             nameof(MultiplayerGameRules.NoInventoryLock), nameof(MultiplayerGameRules.ConsentForFeeding),
             nameof(MultiplayerGameRules.MinigameMaxPlayers)),

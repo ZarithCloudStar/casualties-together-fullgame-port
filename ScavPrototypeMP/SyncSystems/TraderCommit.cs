@@ -1,4 +1,4 @@
-﻿using CasualtiesTogetherUtils;
+using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -467,6 +467,9 @@ internal static class TraderCommit {
         }
         // first trade must lock first-impression. otherwise the host walking up later MeetPlayer-wipes live rep.
         TraderScript_MeetPlayer_MultiplayerPatch.EnsureFirstMeet(trader, actor);
+#if FULLGAME
+        float reputationBefore = trader.reputation;
+#endif
         trader.startedConvo = true;
         TrackerTrader tt = trader.GetOrAddComponent<TrackerTrader>();
         Body previous = tt.focused_body;
@@ -484,7 +487,7 @@ internal static class TraderCommit {
                 case Op.Haggle:
                 bool bite = (trader.character == 2) && (trader.totalValueGiven < MAX_VALUE_GIVEN);
                 Vector2 biteAt = (actor != null) ? (Vector2)actor.transform.position : (Vector2)trader.transform.position;
-                trader.TryHaggle();
+                SkillSync.AllowHostVanilla(actor, 2, trader.TryHaggle);
                 if (bite) {
                     RelaySound(trader, actor, "eatFlesh", biteAt);
                     // stock wrote the limbs on the host copy. living players upload their own
@@ -504,9 +507,6 @@ internal static class TraderCommit {
                 if (!trader.didHug) {
                     float rep = trader.reputation;
                     trader.TryHug();
-#if FULLGAME
-                    MultiplayerAchievements.TraderReputationChanged(actor, rep, trader.reputation);
-#endif
                     // stock leaves this false on a dune success. the hug is still spent for everyone.
                     trader.didHug = true;
                     string hugSound = (trader.reputation < rep) ? "BSSwing1" : "combine";
@@ -524,6 +524,9 @@ internal static class TraderCommit {
                 PlayerCamera_ToggleTradeMenu_MultiplayerPatch.PerformRecruit(job.trader);
                 break;
             }
+#if FULLGAME
+            MultiplayerAchievements.TraderReputationChanged(actor, reputationBefore, trader.reputation);
+#endif
         } finally {
             Actor = null;
             Running = false;

@@ -156,7 +156,9 @@ public static int _fluid_chunksync_counter = 0;
 public static int _chunksync_counter = 0;
 
 const float TilemapSyncFrequency = 1.061102f;
+const float TilemapMoveSyncInterval = 0.25f;
 const float TilemapFluidSyncFrequency = 0.035067f;
+Vector2UInt8? lastClientSyncchunk;
 
 public float timer_TilemapSync = 0;
 public float timer_TilemapFluidSync = 0;
@@ -208,6 +210,10 @@ void Start()  {
 Multiplayer.OnSceneChangeOrWorldStartGenerate += () => {
 
 Server_ChunkHashes = new uint[SYNCCHUNK_TILESIZE, SYNCCHUNK_TILESIZE];
+server_chunksync_queue.Clear();
+WorldGeneration_SetBlock_MultiplayerPatch.changedBlocks.Clear();
+lastClientSyncchunk = null;
+timer_TilemapSync = 0;
 };
 
 
@@ -277,11 +283,11 @@ if (Net.IsServer) {
 
 for (int i = 0; i < Mathf.Max((int)(ScavPlayer.ClientIdToPlayerDict.Count / 2), 1); i++) {
 if (server_chunksync_queue.Count > 0) {
-var current_chunk = server_chunksync_queue.First();
+var current_chunk = server_chunksync_queue[0];
 server_chunksync_queue.RemoveAt(0);
 
 if (ScavPlayer.TryGetPlayerFromClientId(current_chunk.Item1, out var plr)) {
-Server_Sendchunk(current_chunk.Item3, current_chunk.Item1, false);
+Server_Sendchunk(current_chunk.Item3, plr, true);
 }
 }
 }
@@ -295,10 +301,7 @@ Server_ChunkHashes = KrokV5Optimization.FixChunkHashes.Rent(SYNCCHUNK_TILESIZE, 
 timer_TilemapSync += ClientMain.AdaptiveSyncTimerDelta;
 timer_TilemapFluidSync += ClientMain.AdaptiveSyncTimerDelta;
 
-if (timer_TilemapSync > TilemapSyncFrequency) {
-timer_TilemapSync = 0;
-TilemapSyncUpdate();
-}
+UpdateTilemapSync(force: false);
 if (timer_TilemapFluidSync > TilemapFluidSyncFrequency) {
 timer_TilemapFluidSync = 0;
 FluidTilemapSyncUpdate();
@@ -344,7 +347,7 @@ gzipstream.Write(iarray, 0, iarray.Length);
 }
 writer.PutBytesWithLength(outputstream.ToArray());
 
-Net.Server_SendToClients(reliable ? DeliveryMethod.ReliableUnordered : DeliveryMethod.Unreliable, writer, plr.playerId);
+Net.Server_SendToClients(reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable, writer, plr.playerId);
 
 // WRITER END;
 
@@ -528,7 +531,17 @@ return (Vector2UInt8)cornerpos;
 
 
 
+static Vector2Int SyncRegionCorner(Vector2UInt8 center) {
+var corner = new Vector2Int(center.x - HALF_SYNCREGION_SIZE, center.y - HALF_SYNCREGION_SIZE - 1);
+corner.Clamp(Vector2Int.zero, Vector2Int.one * (SYNCCHUNK_DIMENSION - SYNCREGION_SIZE));
+return corner;
+}
+
 internal static void TilemapSyncUpdate() {
+if (singleton != null) singleton.UpdateTilemapSync(force: true);
+}
+
+void UpdateTilemapSync(bool force) {
 if (!Net.IsRunning) return;
 if (!_TILE_SYNC_ENABLED) return;
 
@@ -538,27 +551,25 @@ if (Net.IsClient)  {
 // CLIENT
 
 
-// inventing the new tile sync:  tell server hashes of 32x32 chunks
+if (!force && timer_TilemapSync < TilemapMoveSyncInterval) return;
+var camera = Camera.main;
+var localCamera = PlayerCamera.main;
+var body = localCamera != null ? localCamera.body : null;
+var anchor = camera != null ? camera.transform : (body != null ? body.transform : null);
+if (anchor == null) return;
 
-var locplr_syncchunkpos = WorldPosToSyncchunkCoordinateSafe(
-PlayerCamera.main.body.alive ? PlayerCamera.main.body.transform.position : Camera.main.transform.position
-);
+var locplr_syncchunkpos = WorldPosToSyncchunkCoordinateSafe(anchor.position);
+if (!force && lastClientSyncchunk == locplr_syncchunkpos && timer_TilemapSync < TilemapSyncFrequency) return;
+lastClientSyncchunk = locplr_syncchunkpos;
+timer_TilemapSync = 0;
 
-// get top left corner of the region i, the client is interested in
-var cornerpos = new Vector2Int(
-locplr_syncchunkpos.x - HALF_SYNCREGION_SIZE,
-locplr_syncchunkpos.y - HALF_SYNCREGION_SIZE - 1
-);
-cornerpos.Clamp(
-new Vector2Int(0, 0),
-new Vector2Int(SYNCCHUNK_DIMENSION - SYNCREGION_SIZE, SYNCCHUNK_DIMENSION - SYNCREGION_SIZE)
-);
+var cornerpos = SyncRegionCorner(locplr_syncchunkpos);
 
 
 var writer = Net.CreateWriter(NetmsgId.SERVER_HeyUhhMyChunksAreLikeThisBruh);
 
-writer.Put((byte)cornerpos.x);
-writer.Put((byte)cornerpos.y);
+writer.Put(locplr_syncchunkpos.x);
+writer.Put(locplr_syncchunkpos.y);
 
 for (int y = 0; y < SYNCREGION_SIZE; y++) {
 for (int x = 0; x < SYNCREGION_SIZE; x ++) {
@@ -579,13 +590,16 @@ writer.Put(hash);
 }
 
 
-Net.Client_Send(DeliveryMethod.Unreliable, writer);
+// Reports replace the pending region, so newer views must arrive after older ones.
+Net.Client_Send(DeliveryMethod.ReliableOrdered, writer);
 
 // WRITER END;
 
 } else {
 //SERVER
 
+if (!force && timer_TilemapSync < TilemapSyncFrequency) return;
+timer_TilemapSync = 0;
 foreach (var plr in ServerMain.AllPlayersExceptHost) {
 Server_CheckPlrPosChunk(plr);
 }
@@ -595,14 +609,19 @@ Server_CheckPlrPosChunk(plr);
 
 public static void Server_CheckPlrPosChunk(ScavPlayer plr) {
 
-var pos = WorldPosToSyncchunkCoordinateSafe(plr.pos - new Vector2(SYNCCHUNK_TILESIZE*0.5f,0));
+if (plr.ServerPlayerState?.known_chunks == null || !plr.body) return;
+var anchor = plr.pos;
+#if FULLGAME
+anchor = plr.ServerPlayerState.last_client_position ?? anchor;
+#endif
+var pos = WorldPosToSyncchunkCoordinateSafe(anchor - new Vector2(SYNCCHUNK_TILESIZE*0.5f,0));
 
 for (int y = Mathf.Max(0,pos.y-2); y < Mathf.Min(pos.y + 1,WorldChunkSync.SYNCCHUNK_DIMENSION); y++) {
 for (int x = pos.x; x < Mathf.Min(pos.x + 2, WorldChunkSync.SYNCCHUNK_DIMENSION); x++) {
 //DebugHelp.OnNetEvent(WorldGeneration.world.BlockToWorldPos(new Vector2Int(x, y) * SYNCCHUNK_TILESIZE),"CHECKIUNG");
 if (!plr.ServerPlayerState.known_chunks[x, y]) {
 var ggdfdfg = new Vector2UInt8(x, y);
-Server_Sendchunk(ggdfdfg, plr, false);
+Server_Sendchunk(ggdfdfg, plr, true);
 
 Server_SendFluidChunk(ggdfdfg, plr, false);
 }
@@ -691,6 +710,9 @@ f[x + blockorigin.x, y + blockorigin.y] = value;
 [ClientReceiver((byte)NetmsgId.CLIENT_WorldTilemapChunk)]
 static void ClientReceiver_WorldTilemapChunk(knetid _, LiteNetLib.Utils.NetDataReader reader) {
 
+#if FULLGAME
+if (WorldSnapshotTransfer.BlockClientObjects) return;
+#endif
 if (world == null || instantiatingWorld) {
 return;
 }
@@ -706,22 +728,36 @@ var blockorigin = new Vector2Int(
 cornersyncchunk_x,
 cornersyncchunk_y
 ) * SYNCCHUNK_TILESIZE;
+if (blockorigin.x + SYNCCHUNK_TILESIZE > tiles.GetLength(0) ||
+    blockorigin.y + SYNCCHUNK_TILESIZE > tiles.GetLength(1)) return;
 
-
-{
 reader.Get(out byte[] compressed_chunkarray);
 
 var chunkarray = Util.DecompressDeflate(compressed_chunkarray);
+if (chunkarray.Length != SYNCCHUNK_TILESIZE * SYNCCHUNK_TILESIZE) return;
+
+// Damage is tied to the tile that was hit. Keep it when a resend contains the same tile.
+for (int j = world.blockDamages.Count - 1; j >= 0; j--) {
+var damage = world.blockDamages[j];
+var offset = damage.pos - blockorigin;
+if ((uint)offset.x >= SYNCCHUNK_TILESIZE || (uint)offset.y >= SYNCCHUNK_TILESIZE) continue;
+if (tiles[damage.pos.x, damage.pos.y] == chunkarray[offset.x + offset.y * SYNCCHUNK_TILESIZE]) continue;
+damage.DestroySprite();
+world.blockDamages.RemoveAt(j);
+}
+
+bool changed = false;
 int i = 0;
 for (int y = 0; y < SYNCCHUNK_TILESIZE; y++) {
 for (int x = 0; x < SYNCCHUNK_TILESIZE; x++) {
 var value = chunkarray[i++];
-tiles[x + blockorigin.x, y + blockorigin.y] = (ushort)value;
-}
+if (tiles[x + blockorigin.x, y + blockorigin.y] == value) continue;
+tiles[x + blockorigin.x, y + blockorigin.y] = value;
+changed = true;
 }
 }
 
-WorldGeneration.world.UpdateChunkClosest(blockorigin);
+if (changed) world.UpdateChunkClosest(blockorigin);
 
 if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(WorldGeneration.world.BlockToWorldPos(blockorigin), $"C: Received chunk data {cornersyncchunk_x},{cornersyncchunk_y}");
 
@@ -741,31 +777,14 @@ ScavPlayer plr;
 if (!ScavPlayer.TryGetPlayerFromClientId(clientId, out plr)) {
 return;
 }
-if (server_chunksync_queue.Count > 200) {
-return; // Queue too long
-}
+if (reader.AvailableBytes != 2 + SYNCREGION_SIZE * SYNCREGION_SIZE * sizeof(uint)) return;
+reader.Get(out byte centerX);
+reader.Get(out byte centerY);
+if (centerX >= SYNCCHUNK_DIMENSION || centerY >= SYNCCHUNK_DIMENSION) return;
+var cornerPos = SyncRegionCorner(new Vector2UInt8(centerX, centerY));
 
-
-
-reader.Get(out byte cornersyncchunk_x);
-reader.Get(out byte cornersyncchunk_y);
-
-var cornerPos = new Vector2Int(
-cornersyncchunk_x,
-cornersyncchunk_y
-);
-cornerPos.Clamp(
-new Vector2Int(0, 0),
-new Vector2Int(SYNCCHUNK_DIMENSION - SYNCREGION_SIZE, SYNCCHUNK_DIMENSION - SYNCREGION_SIZE)
-);
-if (cornerPos.x != cornersyncchunk_x || cornerPos.y != cornersyncchunk_y) {
-Plugin.log.LogWarning($"SUS: ChunksHash: {plr} -> Invalid chunk coordinate!");
-return;
-}
-
-
-var plrpos_blockspace = WorldGeneration.world.WorldToBlockPos(plr.pos);
-
+// Each report replaces this client's pending region, including chunks that now match.
+server_chunksync_queue.RemoveAll(entry => entry.Item1 == plr.playerId);
 for (int y = 0; y < SYNCREGION_SIZE; y++) {
 for (int x = 0; x < SYNCREGION_SIZE; x++) {
 
@@ -789,16 +808,12 @@ blockposY + SYNCCHUNK_TILESIZE
 
 
 if (hash != my_hash) {
-// ok,  now the client says that the chunk is a little bit different than what we see on server
-// queue this shit then
-
-var blockposvec2 = new Vector2(blockposX, blockposY);
-var dist = KM.DistanceSqr(blockposvec2, plrpos_blockspace);
+float dist = (new Vector2Int(chunkposX - centerX, chunkposY - centerY)).sqrMagnitude;
 var chunkPos = new Vector2UInt8(cornerPos.x + x, cornerPos.y + y);
 
 Server_QueueChunkToSync(plr.playerId, dist, chunkPos);
 
-if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(WorldGeneration.world.BlockToWorldPos(new Vector2Int(blockposX, blockposY)), $"S: {plr} doesn't know about this chunk  {cornersyncchunk_x},{cornersyncchunk_y}");
+if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(WorldGeneration.world.BlockToWorldPos(new Vector2Int(blockposX, blockposY)), $"S: {plr} doesn't know about this chunk  {chunkposX},{chunkposY}");
 
 }
 }
@@ -806,28 +821,9 @@ if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(WorldGeneration.wo
 
 }
 static void Server_QueueChunkToSync(knetid plrId, float dist, Vector2UInt8 chunkPos) {
-
-var tupl = (
-plrId,
-dist,
-chunkPos
-);
-
-if (!server_chunksync_queue.Any(x => (x.Item1 == plrId && x.Item3 == chunkPos))) { // Not already queued
-int i;
-for (i = 0; i < server_chunksync_queue.Count; i++) {
-var check_against = server_chunksync_queue[i];
-if (check_against.Item2 < dist) {
-continue;
-} else {
-server_chunksync_queue.Insert(i, tupl);
-return;
-}
-}
-if (i < 100) { // Limit the queue to 100
-server_chunksync_queue.Add(tupl);
-}
-}
+int index = server_chunksync_queue.FindIndex(entry => entry.Item2 > dist);
+if (index < 0) index = server_chunksync_queue.Count;
+server_chunksync_queue.Insert(index, (plrId, dist, chunkPos));
 }
 
 

@@ -1,4 +1,4 @@
-﻿namespace Together;
+namespace Together;
 // Versioned extension envelope: original byte IDs and public plug-in APIs stay intact.
 internal enum PortMsgId : ushort {
     CLIENT_CutsceneActive = 256,

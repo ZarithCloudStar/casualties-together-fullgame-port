@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using CasualtiesTogetherUtils;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -308,7 +308,11 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
             tracker._frameSample = false;
             var info = tracker.syncInfo;
             if (info == null || info.go == null) continue;
-            info.WriteObjectIntoPacket();
+            try {
+                info.WriteObjectIntoPacket();
+            } catch (Exception e) {
+                log.error("FlushFrameSamples: " + e);
+            }
         }
         if (count == _frameSamples.Count) {
             _frameSamples.Clear();
@@ -840,6 +844,12 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
                             // and the click never lands. they are few, so the id stays.
                             if (item.Key.TryGetComponent(out TraderScript _))
                                 continue;
+#if FULLGAME
+                            // lab turrets are scene objects. the client keeps its copy and claims it;
+                            // dropping the id here makes the next visit mint a second one.
+                            if (LayerBuildingStream.KeepSlimTurret(item.Key))
+                                continue;
+#endif
 #if !RELEASE
                             log.l($"AUTO UNREGISTERING: {item.Value}");
 #endif

@@ -1,11 +1,11 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Together;
 using UnityEngine;
 
-namespace KrokV5Optimization;
+namespace KrokV5Optimization {
 
 /// <summary>
 /// stock sim was a 6x6 stamp, and the host renderer's 5x5 still counted past it.
@@ -81,6 +81,14 @@ static IEnumerable<CodeInstruction> Plant(IEnumerable<CodeInstruction> instructi
 return Gate(instructions, "GrabberPlant.Update");
 }
 
+// upstream PR #66: distant Shadecrawler/Thornback IK lines stayed at stale
+// positions because IKHandle.Update stopped solving with the chunk renderer.
+[HarmonyPatch(typeof(IKHandle), "Update")]
+[HarmonyTranspiler]
+static IEnumerable<CodeInstruction> IKHandle_Update(IEnumerable<CodeInstruction> instructions) {
+return Gate(instructions, "IKHandle.Update");
+}
+
 // Rebuild runs on every visible-chunk update, including generation/layer changes/teleports.
 internal static void Fit(WorldGeneration world) {
 if (world == null || !world.worldExists) return;
@@ -141,4 +149,45 @@ OptimizerMain.Log.LogWarning("[KrokV5Opt] sim range gate missed " + name);
 }
 return list;
 }
+}
+}
+
+// The plugin discovers these patches in the Together namespace.
+namespace Together {
+    // A spider that moved since the last solve can still have a foot target far from its hip.
+    [HarmonyPatch(typeof(IKHandle), nameof(IKHandle.UpdateIK))]
+    static class IKHandle_UpdateIK_PinSpider {
+        static void Prefix(IKHandle __instance) {
+            if (!Net.IsRunning || __instance == null)
+                return;
+            if (__instance.GetComponentInParent<SpiderHandler>() == null)
+                return;
+            Vector2 hip = __instance.transform.position;
+            __instance.rootPos = hip;
+            float reach = __instance.maxLength;
+            if (reach < 0.05f)
+                return;
+            Vector2 delta = __instance.targetPos - hip;
+            float limit = reach * 1.4f;
+            if (delta.sqrMagnitude <= limit * limit)
+                return;
+            __instance.targetPos = hip + delta.normalized * reach;
+        }
+    }
+
+    // Keep physics movement inside the simulation range used by the spider's Update.
+    [HarmonyPatch(typeof(SpiderHandler), "FixedUpdate")]
+    static class SpiderHandler_FixedUpdate_StayWithLegs {
+        static bool Prefix(SpiderHandler __instance) {
+            if (!Net.IsRunning || __instance == null)
+                return true;
+            WorldGeneration world = WorldGeneration.world;
+            if (world == null || !world.worldExists)
+                return true;
+            BuildingEntity build = __instance.GetComponent<BuildingEntity>();
+            if (build != null && build.ignoreBodyOptimize)
+                return true;
+            return SharedMain.WorldInSimRange(__instance.transform.position);
+        }
+    }
 }

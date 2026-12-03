@@ -228,11 +228,15 @@ public static class WorldGeneration_SetBlock_MultiplayerPatch {
     }
 
     public struct ChangedBlockInfo : INetSerializeByMemcpy {
+        public const float TileChange = -1f;
+        public const float BlockBroke = -2f;
         public Vector2Int16 pos; 
         public ushort block;
-        public ChangedBlockInfo(in Vector2Int16 p, in ushort b) {
+        public float damage;
+        public ChangedBlockInfo(in Vector2Int16 p, in ushort b, float damage) {
             pos = p;
             block = b;
+            this.damage = damage;
         }
         public BlockInfo GetBlockInfo() {
             return WorldGeneration.world.GetBlockInfo(block);
@@ -250,11 +254,28 @@ public static class WorldGeneration_SetBlock_MultiplayerPatch {
         if (!Multiplayer.IsNetworkActiveAndIsServer() || !SharedMain.LocalWorldIsGenerated) return;
         if (WorldGenerationGenerateBlockCirclePatch.doing_autoUpdateChunk) return;
 
-        //if (changed_blocks.Count < 5 || (WorldGeneration.world.earthquakeIntensity > 0f && changed_blocks.Count < MaxChangedBlocksQueue)) {
-        if (changedBlocks.Count < MaxChangedBlocksQueue) {
-            var b = new ChangedBlockInfo((Vector2Int16)pos, block);
-            changedBlocks.Add(b);
+        float change = ChangedBlockInfo.TileChange;
+        if (!IsNoUpdate && block == 0 && __instance.GetBlockDamage(pos) is { } damage) {
+            ushort previous = __instance.GetBlock(pos);
+            if (previous != 0 && damage.damage >= __instance.GetBlockInfo(previous).health)
+                change = ChangedBlockInfo.BlockBroke;
         }
+        Queue(new ChangedBlockInfo((Vector2Int16)pos, block, change));
+    }
+
+    internal static void QueueBlockDamage(Vector2Int pos, ushort block, float damage) {
+        Queue(new ChangedBlockInfo((Vector2Int16)pos, block, damage));
+    }
+
+    static void Queue(ChangedBlockInfo block) {
+        if (!WorldChunkSync._TILE_SYNC_ENABLED) return;
+        if (changedBlocks.Count >= MaxChangedBlocksQueue) {
+            // Bulk terrain writes can be repaired by the chunk hash. Keep the
+            // original ceiling for them, but retain active damage and breaks.
+            if (block.damage == ChangedBlockInfo.TileChange) return;
+            FlushChangedBlocks();
+        }
+        changedBlocks.Add(block);
     }
 
     static NetDataWriter writer = Net.CreateWriter(NetmsgId.SetBlock);
@@ -268,7 +289,7 @@ public static class WorldGeneration_SetBlock_MultiplayerPatch {
         for (int i = 0; i < n; i++) {
             writer.Put(changedBlocks[i]);
         }
-        Net.Server_SendToClients(DeliveryMethod.Unreliable, writer, clientIds: ServerMain.AllClientIdsExceptHost);
+        Net.Server_SendToClients(DeliveryMethod.ReliableOrdered, writer, clientIds: ServerMain.AllClientIdsExceptHost);
         writer.ResetKeepMsgId();
         changedBlocks.Clear();
     }
@@ -547,47 +568,11 @@ static class WorldGeneration_Update_EarthquakeBlocksPatch {
 
 [HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.DamageBlock), new Type[] { typeof(Vector2Int), typeof(float), typeof(bool), typeof(bool), typeof(bool) })]
 public static class WorldGenerationDamageBlockAnnouncePatch {
-    public static NetBody cur_damaging_netbody = null;
-
-    public static void Postfix(WorldGeneration __instance, Vector2Int pos, float dmg, bool hitSound = true, bool bonusMetal = false, bool ignoreLoot = false) {
-        if (Net.IsRunning) {
-
-#if DEBUG
-            log.l($"DamageBlock {Time.time}  ");
-#endif
-
-            if (Net.IsServer) // is host or server
-            {
-
-                var blockDamage = __instance.GetBlockDamage(pos);
-
-                if (blockDamage != null) {
-
-                    var writer = Net.CreateWriter(NetmsgId.PlayerDamageBlockRelay);
-
-                    if (cur_damaging_netbody != null) {
-                        writer.Put(cur_damaging_netbody.netId);
-                    } else {
-                        writer.Put((knetid)0);
-                    }
-                    writer.Put(pos);
-                    writer.Put(blockDamage.damage);
-
-
-                    Net.Server_SendToClients(DeliveryMethod.Unreliable, writer, clientIds: ServerMain.AllClientIdsExceptHost);
-
-                    // WRITER END;
-                }
-
-            } else if (Util.GetLocalBody() is var body && body != null) { // its local 
-
-                // its currently called from  UseItemInHand > Attack > DamageBlock
-                // and also this confirms that its me, the local client calling this.
-
-                // old damageblock system was here, i completely redone the combat system so its not needed
-
-            }
-        }
+    public static void Postfix(WorldGeneration __instance, Vector2Int pos) {
+        if (!Net.IsRunning || !Net.IsServer || !SharedMain.LocalWorldIsGenerated) return;
+        ushort block = __instance.GetBlock(pos);
+        if (block != 0 && __instance.GetBlockDamage(pos) is { } damage && damage.damage >= 0f)
+            WorldGeneration_SetBlock_MultiplayerPatch.QueueBlockDamage(pos, block, damage.damage);
     }
 
 }
@@ -681,7 +666,7 @@ static class WorldGeneration_IncreaseDepthByLayer_MultiplayerPatch {
             if (body == null || body.skills == null)
                 continue;
             if (!body.IsBodyLocal()) // It was already given to local player
-                body.skills.AddExp(2, 80f);
+                SkillSync.HostGrant(body, 2, 80f, forceHealth: false);
             if (body.TryGetNetBody(out NetBody nb))
                 MedicalSync.Server_QueueSendCharacterHealth(nb, true);
         }

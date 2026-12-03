@@ -1083,15 +1083,15 @@ var result = PerformActionOnPlayersByName(plrname, (ScavPlayer plr) => {
 
 switch (args[1]) {
 case "str":
-plr.body.skills.AddExp(0, num5);
+SkillSync.HostGrant(plr.body, 0, num5);
 con.LogToConsole($"Gave {plr.playerName} {Mathf.RoundToInt(num5)} strength experience.");
 break;
 case "res":
-plr.body.skills.AddExp(1, num5);
+SkillSync.HostGrant(plr.body, 1, num5);
 con.LogToConsole($"Gave {plr.playerName} {Mathf.RoundToInt(num5)} resilience experience.");
 break;
 case "int":
-plr.body.skills.AddExp(2, num5);
+SkillSync.HostGrant(plr.body, 2, num5);
 con.LogToConsole($"Gave {plr.playerName} {Mathf.RoundToInt(num5)} intelligence experience.");
 break;
 default:

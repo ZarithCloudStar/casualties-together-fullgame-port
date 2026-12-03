@@ -1,4 +1,4 @@
-﻿#if FULLGAME
+#if FULLGAME
 using CasualtiesTogetherUtils;
 using HarmonyLib;
 using LiteNetLib;
@@ -28,6 +28,11 @@ internal sealed class CrystalSync : MonoBehaviour {
     float nextState, nextRequest, nextContact;
     uint revision, receivedRevision;
     bool received;
+    readonly Dictionary<knetid, float> sentTo = new();
+    static readonly Dictionary<knetid, List<CrystalSync>> PendingState = new();
+    static readonly Dictionary<knetid, float> NextFlush = new();
+    const int BatchMax = 6;
+    const int BatchBytes = 1200;
     static float nextWarning;
     internal static Body MeleeAttacker, TriggerBody;
     internal static bool UnstableExplosion { get; private set; }
@@ -106,7 +111,7 @@ internal sealed class CrystalSync : MonoBehaviour {
             }
         } else {
             if (!received && Time.unscaledTime >= nextRequest && NetObjectRegistry.TryGetSyncInfo(this, out var si)) {
-                nextRequest = Time.unscaledTime + 2f;
+                nextRequest = Time.unscaledTime + 0.5f;
                 var w = Net.CreateWriter(NetmsgId.SERVER_CrystalState);
                 w.Put(si.syncId); w.Put(si.Version);
                 Net.Client_Send(DeliveryMethod.ReliableOrdered, w);
@@ -304,6 +309,56 @@ internal sealed class CrystalSync : MonoBehaviour {
             sentAppearance = true; sentColor = sprite.color; sentIntensity = light.intensity;
         }
     }
+
+    static void QueueState(knetid client, CrystalSync sync) {
+        if (!PendingState.TryGetValue(client, out List<CrystalSync> list)) {
+            list = new List<CrystalSync>();
+            PendingState[client] = list;
+        }
+        if (!list.Contains(sync)) list.Add(sync);
+        if (!NextFlush.ContainsKey(client)) NextFlush[client] = Time.unscaledTime + 0.05f;
+    }
+
+    // A client entering the crystal layer requests many crystals at once.
+    // Coalesce 4-6 small states into one reliable packet, keeping each packet
+    // comfortably below MTU. Order is preserved; the client applies each entry.
+    internal static void FlushStateBatches() {
+        if (!Net.IsServer || PendingState.Count == 0) return;
+        float now = Time.unscaledTime;
+        List<knetid> keys = PendingState.Keys.ToList();
+        foreach (knetid client in keys) {
+            if (!PendingState.TryGetValue(client, out List<CrystalSync> list) || list.Count == 0) {
+                PendingState.Remove(client); NextFlush.Remove(client); continue;
+            }
+            if (list.Count < BatchMax && now < NextFlush[client]) continue;
+
+            var w = Net.CreateWriter(NetmsgId.CLIENT_CrystalStateBatch);
+            w.Put((byte)0); // count, filled after the batch is known
+            int count = 0;
+            while (list.Count > 0 && count < BatchMax) {
+                CrystalSync sync = list[0];
+                if (sync == null) { list.RemoveAt(0); continue; }
+                if (!NetObjectRegistry.TryGetSyncInfo(sync, out var si) || si.go == null) {
+                    list.RemoveAt(0); continue;
+                }
+                string json = JsonConvert.SerializeObject(sync.Capture());
+                if (count > 0 && w.Length + json.Length + 8 > BatchBytes) break;
+                list.RemoveAt(0);
+                w.Put(si.syncId); w.Put(si.Version); w.Put(json);
+                count++;
+            }
+            if (count > 0) {
+                int end = w.Length;
+                w.SetPosition(1);
+                w.Put((byte)count);
+                w.SetPosition(end);
+                Net.Server_SendTo(DeliveryMethod.ReliableOrdered, w, client);
+            }
+            NextFlush[client] = now + 0.05f;
+            if (list.Count == 0) { PendingState.Remove(client); NextFlush.Remove(client); }
+        }
+    }
+
     static bool TrySync(knetid id, byte version, out CrystalSync sync) {
         sync = null;
         return NetObjectRegistry.TryGetSyncInfo(id, out var si) && si.Version == version && si.go != null && si.go.TryGetComponent(out sync);
@@ -313,14 +368,18 @@ internal sealed class CrystalSync : MonoBehaviour {
         r.Get(out knetid id); byte version = r.GetByte();
         if (!Net.IsServer || !TrySync(id, version, out var sync) || !sync.HasState ||
             !ScavPlayer.TryGetPlayerAndNetBodyFromClientId(client, out var _, out var nb) ||
-            nb.body == null || !KM.DistanceCheck(sync.transform.position, nb.body.transform.position, 128f)) return;
-        // Registration searches 80 units plus collider extent, and simulation
-        // covers a 3x3 chunk union. A 32-unit contact radius rejects visible
-        // replicas whose first state preceded entity creation. Recovery must
-        // cover that streaming range, rather than require touching the crystal.
-        // Requests are recoveries, not an unbounded client-controlled broadcast.
-        if (Time.unscaledTime < sync.nextState - 1.5f) return;
-        sync.SendState(client);
+            nb.body == null) return;
+        // The host copy can still be at the previous layer when a client enters
+        // the crystal layer. Prefer the client-reported position so the initial
+        // appearance is not rejected by the 128-unit distance gate.
+        Vector2 at = nb.body.transform.position;
+        if (nb.plr?.ServerPlayerState?.last_client_position is Vector2 reported) at = reported;
+        if (!KM.DistanceCheck(sync.transform.position, at, 160f)) return;
+        // Registration/streaming creates the replica before the first state
+        // packet. Answer that first request immediately; rate-limit repeats.
+        if (sync.sentTo.TryGetValue(client, out float last) && Time.unscaledTime < last + 0.25f) return;
+        sync.sentTo[client] = Time.unscaledTime;
+        QueueState(client, sync);
     }
     [ClientReceiver((byte)NetmsgId.CLIENT_CrystalState)]
     static void ReceiveState(knetid _, NetDataReader r) {
@@ -328,6 +387,17 @@ internal sealed class CrystalSync : MonoBehaviour {
         if (Net.IsServer || !TrySync(id, version, out var sync)) return;
         try { sync.Apply(JsonConvert.DeserializeObject<Snapshot>(json)); }
         catch (Exception ex) { Warn("state rejected: " + ex.Message); }
+    }
+    [ClientReceiver((byte)NetmsgId.CLIENT_CrystalStateBatch)]
+    static void ReceiveStateBatch(knetid _, NetDataReader r) {
+        if (Net.IsServer) return;
+        int count = r.GetByte();
+        for (int i = 0; i < count; i++) {
+            r.Get(out knetid id); byte version = r.GetByte(); string json = r.GetString();
+            if (!TrySync(id, version, out var sync)) continue;
+            try { sync.Apply(JsonConvert.DeserializeObject<Snapshot>(json)); }
+            catch (Exception ex) { Warn("batched state rejected: " + ex.Message); }
+        }
     }
     internal void Apply(Snapshot s) {
         if (s == null || received && s.revision <= receivedRevision || s.effects == null || s.effects.Count > 17 ||

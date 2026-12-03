@@ -1,4 +1,4 @@
-﻿#if FULLGAME
+#if FULLGAME
 using System.Collections.Generic;
 using CasualtiesTogetherUtils;
 using HarmonyLib;

@@ -621,7 +621,8 @@ NetBody pb;
 double spawnWaitStart = Time.realtimeSinceStartupAsDouble;
 var spawnSession = Net.ServerEntityManager;
 var spawnWorld = WorldGeneration.world;
-while (!ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out plr, out pb) || !Util.IsWorldGenerated() || !Body_PlaceBody_MultiplayerPatch.has_spawn_location
+while (!ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out plr, out pb) ||
+pb == null || pb.syncBody == null || !Util.IsWorldGenerated() || !Body_PlaceBody_MultiplayerPatch.has_spawn_location
 #if FULLGAME
 || (Util.GameIsFull() && (DeferredPlayerSaveRestore.InProgress ||
 (Layer10Spawn.Applies && !Layer10Spawn.Ready) || (Util.IsTutorialWorld() && !SandboxMode.SpawnReady)))
@@ -712,6 +713,9 @@ log.l($"SERVER: Sending a spawn location for {pb} to {pb.transform.position} ");
 pb.body.SetVelocity(Vector2.zero);
 pb.body.forceWalk = false;
 pb.Server_RemindPlayersCurrentState();
+// The seed-time reply can precede the guest scene's recipe setup.
+RecipeProgress.SendShared(clientId, true);
+PlayerCheckpoint.SendCrafted(pb);
 } else {
 #if !RELEASE
 log.warn("SERVER: LateSpawnLocation actually gets called for local body lol");
@@ -2107,8 +2111,11 @@ JoinSpawnProtection.OnClientFrame(plr.ServerPlayerState);
 }
 #endif
 if (pb.alive && !plr.Server_HasForcedServerOwnershipOfBody()) {
+#if FULLGAME
+// The rider may still be sending carry poses while the throw is in flight.
+if (pack.is_piggyback && !pb.IsPiggybacking() && FriendThrow.StaleCarry(pb)) return;
+#endif
 {
-
 var seqDiff = LiteEntitySystem.Utils.SequenceDiff(pack.Tick, pb._lastSyncPacketReceiveTick);
 if (
 seqDiff <= 0 && ClientMain._last_reminderpack_while_generating_received

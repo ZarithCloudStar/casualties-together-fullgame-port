@@ -1,4 +1,4 @@
-﻿using BepInEx;
+using BepInEx;
 using CasualtiesTogetherUtils;
 using HarmonyLib;
 using KrokV5Optimization;
@@ -1289,28 +1289,47 @@ _GUI___DirectConnect_DoPasswordField(r2, fieldheight, fieldnameswidth, fieldswid
 
 GUILayout.Space(8 * GetMenuUIScale());
 
+#if FULLGAME
+bool useRoomActionGrid = Util.GameIsFull() && Net.IsRunningSteam && Net.IsServer
+    && !Net.IsDedicatedServer && !Net.IsConnecting && !Util.IsInWorld();
+#else
+const bool useRoomActionGrid = false;
+#endif
+Rect roomActionRow = default;
+float roomActionGap = 16 * GetMenuUIScale();
+
+Rect GetRoomActionRect(int column) {
+    float gap = Mathf.Min(roomActionGap, roomActionRow.width * 0.5f);
+    float width = (roomActionRow.width - 2 * gap) / 3f;
+    return new Rect(roomActionRow.x + column * (width + gap), roomActionRow.y, width, bigheight);
+}
+
+bool DrawRoomActionButton(string label, int column, params GUILayoutOption[] options) {
+    return useRoomActionGrid ? GUI.Button(GetRoomActionRect(column), label) : GUILayout.Button(label, options);
+}
 
 if (Net.IsRunning && Net.IsConnecting) {
 GUILayout.Label(Lang.Get("mmct_connecting"));
 } else if (Net.IsRunning) {
-GUILayout.BeginHorizontal(GUILayout.Height(bigheight));
+if (useRoomActionGrid) roomActionRow = GUILayoutUtility.GetRect(0f, bigheight, GUILayout.ExpandWidth(true));
+else GUILayout.BeginHorizontal(GUILayout.Height(bigheight));
 {
 if (Net.IsServer) {
-if (GUILayout.Button(Lang.Get("mmct_serveroptions"))) {
+if (DrawRoomActionButton(Lang.Get("mmct_serveroptions"), 0)) {
 _DO_SERVER_CONFIG = true;
 }
-GUILayout.FlexibleSpace();
+if (!useRoomActionGrid) GUILayout.FlexibleSpace();
 }
 
 if (KSteam.IS_IN_LOBBY && KSteam.CURRENT_LOBBY.lobby_steamID.IsValid()) {
-if (GUILayout.Button(Lang.Get("mmct_copylobbycode"))) {
+if (DrawRoomActionButton(Lang.Get("mmct_copylobbycode"), 1)) {
 GUIUtility.systemCopyBuffer = KSteam.CURRENT_LOBBY.lobby_steamID.ToString();
 }
-GUILayout.FlexibleSpace();
+if (!useRoomActionGrid) GUILayout.FlexibleSpace();
 }
 
 if (Net.IsServer && Net.IsConnected && Util.IsInMainMenu() && PreRunScript.instance != null) {
-if (GUILayout.Button(Lang.Get("mmct_gotorunsettings"))) {
+if (DrawRoomActionButton(Lang.Get("mmct_gotorunsettings"), 2)) {
 #if FULLGAME
 LobbyNavigation.OpenRunSettingsFromRoom();
 #else
@@ -1320,7 +1339,7 @@ PreRunScript.instance.runSettingsScreen.SetActive(value: true);
 }
 }
 }
-GUILayout.EndHorizontal();
+if (!useRoomActionGrid) GUILayout.EndHorizontal();
 
 GUILayout.Space(15 * GetMenuUIScale());
 }
@@ -1331,28 +1350,29 @@ GUILayout.Space(15 * GetMenuUIScale());
 if (Util.GameIsFull()) {
 LobbyCharacterPanel.DrawModMenuButton(bigheight);
 LobbyReadyUI.DrawHostStartButtons(bigheight);
-LobbyReadyUI.DrawHostRemindButton(bigheight);
 LobbyReadyUI.DrawClientReadyButton(bigheight);
 SaveCurrentLayerExit.DrawButton(bigheight);
 SandboxMode.DrawButton(bigheight);
 GUILayout.Space(8 * GetMenuUIScale());
 }
 #endif
-GUILayout.BeginHorizontal(GUILayout.Height(bigheight));
+if (useRoomActionGrid) roomActionRow = GUILayoutUtility.GetRect(0f, bigheight, GUILayout.ExpandWidth(true));
+else GUILayout.BeginHorizontal(GUILayout.Height(bigheight));
 {
 if (Net.IsRunning) {
 
-GUILayout.FlexibleSpace();
+bool centerRoomActions = !Net.IsServer;
+if (centerRoomActions) GUILayout.FlexibleSpace();
 #if FULLGAME
 bool enabledBeforeDisconnect = GUI.enabled;
 if (Util.GameIsFull() && SaveCurrentLayerExit.IsSaving) GUI.enabled = false;
 #endif
-if (GUILayout.Button(Net.IsClient ?
+if (DrawRoomActionButton(Net.IsClient ?
 (Net.IsConnecting ?
 Lang.Get("mmct_disconnect_abort")
 : Lang.Get("mmct_disconnect"))
 : Lang.Get("mmct_disconnect_server"
-), GUILayout.MinWidth(bigheight * 3), GUILayout.Height(bigheight))
+), 0, GUILayout.MinWidth(bigheight * 3), GUILayout.Height(bigheight))
 ) {
 Multiplayer.ShutdownNetwork();
 Chat.LogMessage(Chat.NAMELABEL_LOCALSYSTEM, "Disconnected by the user.");
@@ -1361,11 +1381,15 @@ Util.PlayUISound(PlayerCamera.UISoundType.Close);
 }
 #if FULLGAME
 GUI.enabled = enabledBeforeDisconnect;
+if (Util.GameIsFull() && Net.IsServer && !Util.IsInWorld() && Net.IsRunning) {
+if (!useRoomActionGrid) GUILayout.FlexibleSpace();
+LobbyReadyUI.DrawHostRemindButton(bigheight, useRoomActionGrid ? GetRoomActionRect(1) : (Rect?)null);
+}
 #endif
 
 if (Net.IsRunningSteam && KSteam.IS_IN_LOBBY && (!(KSteam.CURRENT_LOBBY.locked || Net.CurrentServerInfo.midjoin_lock_active) || Net.IsServer)) {
-GUILayout.FlexibleSpace();
-if (GUILayout.Button(Lang.Get("mmct_steam_invitefriends"), GUILayout.Height(bigheight))) {
+if (!useRoomActionGrid) GUILayout.FlexibleSpace();
+if (DrawRoomActionButton(Lang.Get("mmct_steam_invitefriends"), 2, GUILayout.Height(bigheight))) {
 Multiplayer.DoMultiplayerStatusMessageLog("Open Friends Invite dialog!");
 
 // https://partner.steamgames.com/doc/api/ISteamFriends
@@ -1375,7 +1399,7 @@ Util.PlayUISound(PlayerCamera.UISoundType.MiniClick);
 }
 }
 
-GUILayout.FlexibleSpace();
+if (centerRoomActions) GUILayout.FlexibleSpace();
 
 } else {
 
@@ -1409,9 +1433,8 @@ GUILayout.Label("get tf outta my room im playin minecraft!!");
 
 }
 }
-GUILayout.EndHorizontal();
+if (!useRoomActionGrid) GUILayout.EndHorizontal();
 #if FULLGAME
-LobbyReadyUI.DrawReadySummary();
 #endif
 
 {
@@ -1985,40 +2008,126 @@ GUI.skin.button.fontSize = ogfontsize_button;
 static ScavPlayer _COLOR_EDITING = null;
 static string _COLOR_EDITING_STR = "FFFFFF";
 
+#if FULLGAME
+const int LobbyReadyMarkerSize = 7;
+static Texture2D lobbyReadyCheck;
+static Texture2D lobbyReadyCross;
+
+static Texture2D CreateLobbyReadyMarker(params string[] rows) {
+	var pixels = new Color32[LobbyReadyMarkerSize * LobbyReadyMarkerSize];
+	var white = new Color32(255, 255, 255, 255);
+	for (int y = 0; y < LobbyReadyMarkerSize; y++) {
+		for (int x = 0; x < LobbyReadyMarkerSize; x++) {
+			if (rows[y][x] == '#') {
+				pixels[(LobbyReadyMarkerSize - 1 - y) * LobbyReadyMarkerSize + x] = white;
+			}
+		}
+	}
+
+	var texture = new Texture2D(LobbyReadyMarkerSize, LobbyReadyMarkerSize, TextureFormat.RGBA32, false) {
+		filterMode = FilterMode.Point,
+		wrapMode = TextureWrapMode.Clamp,
+		hideFlags = HideFlags.HideAndDontSave
+	};
+	texture.SetPixels32(pixels);
+	texture.Apply(false, true);
+	return texture;
+}
+
+static void DrawLobbyReadyMarker(Rect rect, bool isReady) {
+	var texture = isReady
+		? (lobbyReadyCheck ??= CreateLobbyReadyMarker(
+			".......",
+			".....##",
+			"....##.",
+			"#..##..",
+			"####...",
+			".##....",
+			"......."))
+		: (lobbyReadyCross ??= CreateLobbyReadyMarker(
+			".......",
+			".#...#.",
+			".##.##.",
+			"..###..",
+			".##.##.",
+			".#...#.",
+			"......."));
+	var color = isReady ? new Color(.4f, .9f, .5f) : new Color(.95f, .35f, .35f);
+	GUI.DrawTexture(rect, texture, ScaleMode.ScaleToFit, true, 1f, color, 0f, 0f);
+}
+#endif
+
+static void DrawPlayerInListIcons(ScavPlayer plr, float iconSize) {
+foreach (var item in plr.KnownUserTagIcons) {
+GUILayout.Label(item.texture, GUILayout.Width(iconSize), GUILayout.Height(iconSize));
+}
+
+var pp = plr.IconAnyLargeToSmall;
+if (pp != null) {
+GUILayout.Label(pp, GUILayout.Width(iconSize), GUILayout.Height(iconSize));
+}
+}
+
 static void _GUI___DrawPlayerInList(Rect r, ScavPlayer plr) {
-GUI.skin.label.alignment = TextAnchor.UpperLeft;
+var labelStyle = GUI.skin.label;
+labelStyle.alignment = TextAnchor.UpperLeft;
 GUI.color = Color.white;
 var buttonwidth = 60 * GetMenuUIScale();
 
 var og_enabled = GUI.enabled;
 
 var displayName = plr.playerName;
+bool isFullgameLobby = false;
 #if FULLGAME
 if (Util.GameIsFull()) {
+isFullgameLobby = !Util.IsInWorld();
 displayName += "  " + CharacterLobby.RosterLabel(plr);
-if (!Util.IsInWorld()) displayName += "  " + CharacterLobby.ReadyLabel(plr);
+if (isFullgameLobby) displayName += "  " + CharacterLobby.ReadyLabel(plr);
 }
 #endif
-var textsize = GUI.skin.label.CalcSize(FixGuiContent.Content(displayName, 19));
+var textsize = labelStyle.CalcSize(FixGuiContent.Content(displayName, 19));
 
 GUILayout.BeginHorizontal();
 {
+if (!isFullgameLobby) {
 if (plr.IsHost) {
 GUILayout.Label(CoopModAssets.icon_crown.texture, GUILayout.Width(textsize.y), GUILayout.Height(textsize.y));
 }
-
-foreach (var item in plr.KnownUserTagIcons) {
-GUILayout.Label(item.texture, GUILayout.Width(textsize.y), GUILayout.Height(textsize.y));
+DrawPlayerInListIcons(plr, textsize.y);
 }
 
-var pp = plr.IconAnyLargeToSmall;
-if (pp != null) {
-GUILayout.Label(pp, GUILayout.Width(textsize.y), GUILayout.Height(textsize.y));
+#if FULLGAME
+var leadingIconRect = default(Rect);
+if (isFullgameLobby) {
+	// Reserve the same label-sized slot in every lobby row.
+	float iconSize = labelStyle.lineHeight + labelStyle.padding.vertical;
+	leadingIconRect = GUILayoutUtility.GetRect(GUIContent.none, labelStyle, GUILayout.Width(iconSize), GUILayout.Height(iconSize));
 }
+#endif
 
 GUI.color = plr.playerColor;
 GUILayout.Label( displayName , GUILayout.Width(Mathf.Min(textsize.x, r.width*0.5f)));
 GUI.color = Color.white;
+
+#if FULLGAME
+if (isFullgameLobby) {
+	if (Event.current.type == EventType.Repaint) {
+		int pixelScale = Mathf.Max(2, Mathf.FloorToInt(labelStyle.lineHeight * .65f / LobbyReadyMarkerSize));
+		float iconSize = Mathf.Min(Mathf.Min(leadingIconRect.width, leadingIconRect.height), LobbyReadyMarkerSize * pixelScale);
+		var iconRect = new Rect(
+			leadingIconRect.center.x - iconSize * .5f,
+			leadingIconRect.center.y - iconSize * .5f,
+			iconSize,
+			iconSize);
+		if (plr.IsHost) {
+			GUI.DrawTexture(iconRect, CoopModAssets.icon_crown.texture, ScaleMode.ScaleToFit);
+		} else {
+			DrawLobbyReadyMarker(iconRect, plr.characterChosen && plr.lobbyReady);
+		}
+	}
+	DrawPlayerInListIcons(plr, textsize.y);
+}
+#endif
 
 GUILayout.FlexibleSpace();
 

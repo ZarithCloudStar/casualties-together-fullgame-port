@@ -238,6 +238,9 @@ public enum NetmsgId : byte {
     CLIENT_BlueprintState = ___27,
     SERVER_RequestRecipeState = ___28,
     CLIENT_StructuralHitNumber = ___29,
+    // dedicated 60Hz grabber tip channel; 0..49 are unused by NetmsgId.
+    SERVER_GrabberTipFast = 30,
+    CLIENT_CrystalStateBatch = 31,
 
 #if FULLGAME
     // Use an existing reserved byte without renumbering any P8 message.
