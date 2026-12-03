@@ -13,6 +13,13 @@ internal static class SinglePlayerIsolation {
             log.warn("SP-ISOLATION: rule reset warning: " + ex.Message);
         }
         WorldGeneration.runSettings = null;
+#if FULLGAME
+        // The room hides the vanilla "unchipped" row while per-player chip
+        // choice is on. Restore it now that Net.IsRunning is false so the
+        // single-player difficulty screen keeps the checkbox.
+        try { ChipState.ApplyVanillaRunSettingVisibility(); }
+        catch (Exception ex) { log.warn("SP-ISOLATION: chip setting restore warning: " + ex.Message); }
+#endif
         log.l("SP-ISOLATION: cleared multiplayer rules/run settings");
     }
 }
