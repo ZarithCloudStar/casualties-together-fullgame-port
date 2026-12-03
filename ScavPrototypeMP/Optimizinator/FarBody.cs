@@ -59,11 +59,21 @@ internal static class FarBody {
     }
 
     static void MoveRoot(NetBody nb, Vector2 at) {
-        // The Shift arrow reads the NetBody (body root) transform.
+        // The Shift arrow reads the NetBody (body root) transform. Move the
+        // whole character root instead of only the body root: the limbs, held
+        // items and world-space text (nametag / Talker lines) live beside the
+        // body under chara and otherwise stay at the parking spot while the
+        // body root moves. Moving the parent keeps the frozen pose intact.
         Transform root = nb.transform;
         Vector3 current = root.position;
-        if ((Vector2)current != at)
-            root.position = new Vector3(at.x, at.y, current.z);
+        Vector3 target = new Vector3(at.x, at.y, current.z);
+        if ((Vector2)current == at)
+            return;
+        Transform visualRoot = root.parent;
+        if (visualRoot != null)
+            visualRoot.position += target - current;
+        else
+            root.position = target;
     }
 
     static void PauseVisual(State state, Behaviour behaviour) {
