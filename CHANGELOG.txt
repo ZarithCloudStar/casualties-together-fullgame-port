@@ -7,6 +7,12 @@ KNOWN ISSUES:
  - This mod is ass :crying_emoji:
  
 
+ --- 5.5.6-cu-port 后修复 --- 03.12.2026 --- 单人芯片设置 + 远距名字 ---
+- 单人难度设置
+	从多人房间返回单人、或正常单人开局时，原版「是否植入芯片」复选框会被重新显示；只有多人房间且开启「单独选择是否植入芯片」时才隐藏。修复回房后该行一直隐藏的问题。
+- 远距队友显示
+	FarBody 停放远处队友时改为整体移动角色根节点（chara），队友名字、状态图标、说话/纳米仪文字和手持物不再固定在原地；进入视野后恢复正常物理。
+
  --- 5.5.6-cu-port-nogce --- 03.12.2026 --- 跟进 fullgame 5.5.6 ---
 - 上游同步
 	合并 fullgame 5.5.6-cu-port 源码：FriendThrow 扔队友（房规 ThrowFriends，默认开）、发送节流（移动 60Hz / 看方向 30Hz / 静止 10Hz）、字段量化（旋转/缩放/condition/建筑 HP）、物理追帧上限（StepCap 默认开，卡帧最多补 2 个 fixed step）、SyncInfoPark/FarBody 远处剔除（默认开）、Dune XP passive-skill 中继、容器锁死与同步写失败保护、窄炮台/蜘蛛 IK、物品 held→loose 首帧位置修正、楼梯/朝向修复、蓝图 XP 全队共享与迟入补发、水晶层加载、抓缠草/菇 60Hz tip、实验室检查点 PR #3。
