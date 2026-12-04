@@ -1542,8 +1542,11 @@ public static class Body_PickUpItem_MultiplayerPatch {
                 
             } else {
                 if (body.IsBodyLocal()) {
-                    if (!ItemSync.ItemCanBeIgnoredForNetwork(item) && body.HoldingItem(item))
+                    if (!ItemSync.ItemCanBeIgnoredForNetwork(item) && body.HoldingItem(item)) {
+                        if (!MoveCommit.Applying && ItemSync.TryGetSyncInfo(item, out var info))
+                            MoveCommit.ConsumePredictedDrop(info.syncId, info.Version);
                         MoveCommit.SubmitLive(item);
+                    }
                 }
             }
         }
@@ -1559,50 +1562,33 @@ public static class Body_PickUpItem_MultiplayerPatch {
 
 [HarmonyPatch(typeof(Body), nameof(Body.ThrowItem) )]
 static class Body_ThrowItem_MultiplayerPatch{
-    static Item _thrown;
-
-    static void Prefix(Body __instance, float force, ref SyncInfo __state)   {
-        __state = null;
-        _thrown = __instance.GetItem(__instance.handSlot);
+    static void Prefix(Body __instance, float force, out (Item item, SyncInfo info) __state) {
+        __state = (__instance.GetItem(__instance.handSlot), null);
         MoveCommit.BeginThrow();
-        if (Multiplayer.IsNetworkActiveAndIsWorldGenerated()) {
-            var body = __instance;
-            var item = _thrown;
-            // its me 
-            if (Util.IsBodyLocal(body) && item != null ) {
-                if (NetObjectRegistry.TryGetSyncInfo(item, out __state)) {
-                    var i = Array.IndexOf(ItemSync.Client_last_inventory_state, __state);
-                    if (i != -1) {
-                        ItemSync.Client_last_inventory_state[i] = null;
-                    }
+        if (!Multiplayer.IsNetworkActiveAndIsWorldGenerated() || !Util.IsBodyLocal(__instance) ||
+            __state.item == null || !NetObjectRegistry.TryGetSyncInfo(__state.item, out var info))
+            return;
 
-                    var writer = Net.CreateWriter(NetmsgId.SERVER_ThrowItem);
-                    writer.Put(__state.syncId);
-                    writer.Put(force);
-                    if (log.verbose) log.l($"CLIENT: requesting ThrowItem: {__state} ");
-                    Net.Client_Send(DeliveryMethod.ReliableOrdered, writer);
+        __state.info = info;
+        if (Net.IsClient)
+            info.BeginThrowPrediction(__state.item);
+        var i = Array.IndexOf(ItemSync.Client_last_inventory_state, info);
+        if (i != -1)
+            ItemSync.Client_last_inventory_state[i] = null;
 
-                    // WRITER END;
-
-                }
-            }
-        }
+        var writer = Net.CreateWriter(NetmsgId.SERVER_ThrowItem);
+        writer.Put(info.syncId);
+        writer.Put(force);
+        Net.Client_Send(DeliveryMethod.ReliableOrdered, writer);
     }
-    static void Postfix(Body __instance, SyncInfo __state) {
+
+    static void Finalizer((Item, SyncInfo) __state, Exception __exception) {
         MoveCommit.EndThrow();
-        Item thrown = _thrown;
-        _thrown = null;
-        // still in the hand means the throw did not let go. a loose one keeps the chunk it flies into.
-        if (thrown != null && thrown.transform.parent == null) {
-            SimKeep.Arm(thrown.gameObject);
-            if (__state != null && __state.item == thrown) {
-                // The local host's loopback receiver runs before the native throw.
-                if (Net.IsServer)
-                    ThrowOpening.Begin(__state, __instance, Net.SERVER_CLIENTID);
-                else if (Net.IsClient)
-                    __state.IgnoreHeldStateForThrow();
-            }
-        }
+        var (item, info) = __state;
+        if (__exception == null && item != null && item.transform.parent == null)
+            SimKeep.Arm(item.gameObject);
+        else
+            info?.EndThrowPrediction("local release failed");
     }
 }
 
@@ -1611,18 +1597,25 @@ static class Body_ThrowItem_MultiplayerPatch{
 [HarmonyPatch(typeof(Body), nameof(Body.DropItem) , new Type[] { typeof(Item) })]
 static class Body_DropItem_MultiplayerPatch {
     // stock craft spend drops on the camera body. that body is the host, and it is not holding the ingredient.
-    static void Prefix(Body __instance, Item item, out bool __state) {
-        __state = false;
-        try {
-            __state = __instance != null && item != null && __instance.HoldingItem(item);
-        } catch (Exception) { }
+    static void Prefix(Body __instance, Item item, out InventorySlot __state) {
+        __state = null;
+        if (__instance == null || item == null || item.transform.parent == null ||
+            !item.transform.parent.TryGetComponent(out InventorySlot source) || source.body != __instance)
+            return;
+        if (source.transform.childCount > 0 && source.transform.GetChild(0) == item.transform)
+            __state = source;
     }
-	static void Postfix(Body __instance, Item item, bool __state) {
+	static void Postfix(Body __instance, Item item, InventorySlot __state) {
         SlotHold.Release(__instance, item);
         HeldSeat.Release(item);
+        // Eat() drops slot 2 with plain DropItem. Wearable sprite copies are
+        // separate from the dropped world item and otherwise stay at the mouth.
+        ItemSync.ClearWearableSprites(item);
         // a body that was not holding it did not drop it. publishing that as this player's move checks the wrong person.
-        if (__state && __instance != null && __instance.IsBodyLocal())
+        if (__state != null && item != null && item.transform.parent == null && __instance.IsBodyLocal()) {
+            MoveCommit.NotePredictedDrop(item, __state);
             MoveCommit.SubmitLive(item);
+        }
     }
 }
 
@@ -2025,7 +2018,7 @@ internal class ItemSync : CasualtiesTogetherSingleton {
 
     public static bool Body_ForceWearWearable(Body body, Item item) {
 
-        if (body == null || item == null || item.Stats == null || !item.Stats.wearable) {
+        if (body == null || body.limbs == null || item == null || item.Stats == null || !item.Stats.wearable) {
             return false;
         }
 
@@ -2050,12 +2043,10 @@ internal class ItemSync : CasualtiesTogetherSingleton {
         }
 
         Item wearableBySlotID = body.GetWearableBySlotID(item.Stats.wearSlotId);
-        if (wearableBySlotID != null ) {
-            if (wearableBySlotID == item) { //its already equipped
-                return true;
-            }
+        if (item.transform.parent == limb.transform && wearableBySlotID == item)
+            return true;
+        if (wearableBySlotID != null && wearableBySlotID != item)
             body.DropWearable(wearableBySlotID);
-        }
         if (item.transform.parent != null) {
             ItemSync.SafeUnloadItem(item);
         }
@@ -2129,6 +2120,48 @@ internal class ItemSync : CasualtiesTogetherSingleton {
         ItemSync.SafeUnloadItem(item);
         item.transform.position = body.GetPosition();
         body.body.ForceAutoPickUpItem(item);
+    }
+
+    internal static void ClearWearableSprites(Item item) {
+        if (item == null) return;
+        try {
+            if (item.TryGetComponent(out Wearable wearable))
+                wearable.ClearSprites();
+        } catch (Exception) { }
+    }
+
+    internal static void DetachToWorld(Item item) {
+        if (item.transform.parent != null)
+            SafeUnloadItem(item);
+        if (item == null)
+            return;
+        if (item.transform.parent != null)
+            HeldSeat.Detach(item);
+        else
+            HeldSeat.Release(item);
+    }
+
+    internal static void MoveToSlot(Body body, Item item, int slot) {
+        Transform parent = item.transform.parent;
+        if (parent == body.slots[slot].transform && body.GetItem(slot) == item) {
+            HeldSeat.Show(item);
+            return;
+        }
+        if (parent != null && parent.TryGetComponent(out InventorySlot source)) {
+            SlotHold.Release(source.body, item);
+            ClearWearableSprites(item);
+            HeldSeat.Seat(body, item, slot);
+            SlotHold.Keep(body, slot, item);
+            Body_PickUpItem_MultiplayerPatch.Postfix(body, item, slot, true);
+            if (log.verbose)
+                log.l($"[move] direct slot item={item.id} instance={item.GetInstanceID()} from={source.slot} to={slot}");
+            return;
+        }
+        if (parent != null)
+            SafeUnloadItem(item);
+        body.PickUpItem(item, slot, true);
+        if (body.GetItem(slot) != item)
+            HeldSeat.Seat(body, item, slot);
     }
 
     public static void SafeUnloadItem(Item item) {
@@ -3095,6 +3128,8 @@ public static void BetterUseItem( Body body, Item item) {
                 && ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var plr, out var pb)
             ) {
                 var body = pb.body;
+                if (body == null)
+                    return;
 
                 var person_is_host = Util.IsBodyLocal(body);
 
@@ -3104,10 +3139,8 @@ public static void BetterUseItem( Body body, Item item) {
 
                     // in the hand is enough. a blank container note is byte 0, which also means not ready,
                     // and that used to skip the drop while the thrower already let go locally.
-                    if (!person_is_host) {
+                    if (!person_is_host)
                         body.ThrowItem(force);
-                        ThrowOpening.Begin(isi, body, clientId);
-                    }
 
                     
                     if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(body.transform.position, $"S: ThrowItem {clientId} {isi} {force} ");

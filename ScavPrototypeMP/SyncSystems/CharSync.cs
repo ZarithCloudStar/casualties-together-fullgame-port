@@ -22,6 +22,10 @@ public bool standing;
 public bool is_piggyback;
 public knetid piggyback;
 public bool climbing;
+// Occupies an existing alignment byte before pos in this memcpy packet.
+// A legacy packet leaves facing unspecified.
+private byte facing;
+internal bool? FacingRight => facing == 1 ? true : facing == 2 ? false : null;
 
 public Vector2 pos;
 public Vector2 targetLookPos;
@@ -49,6 +53,7 @@ WritePiggyback(pb);
 var body = pb.body;
 standing = body.standing && !is_piggyback;
 climbing = standing && body.currentClimbable != null;
+facing = body.isRight ? (byte)1 : (byte)2;
 
 pos = pb.GetPosition();
 targetLookPos = body.targetLookPos;
@@ -87,6 +92,8 @@ bool wantStand = this.standing && body.hasLegs;
 if (wantStand) {
 is_piggyback = false;
 body.shock = 0; // ensure that he will not get ragdolled later imidietly
+if (FacingRight is bool right)
+body.ForceSwitchDir(right);
 } else {
 body.shock = 100;
 }
@@ -185,10 +192,6 @@ if (!body.IsBodyLocal() && body.sleeping && body.moveDir != Vector2.zero) { // i
 body.sleeping = false;
 }
 
-
-if (Net.IsServer) {
-nb.syncBody.WriteBodyData(climbing);
-}
 
 }
 

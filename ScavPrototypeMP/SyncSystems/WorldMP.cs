@@ -807,6 +807,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
         yield return WorldGeneration_FinishWorldGeneration_MultiplayerPatch.FinishWorldGeneration(world);
 #if FULLGAME
+        SavedLayerModifier.Discard(world);
         Layer10Spawn.PlaceConnectedPlayers();
         if (WorldSnapshotTransfer.SnapshotMode) {
             // Vanilla finish clears liquid above each local spawn. Retain the
@@ -1051,6 +1052,10 @@ public class WorldMP : CasualtiesTogetherSingleton {
                 if (!Multiplayer.rules.UnchippedIsIndividual) ChipState.ApplyServer(plr, plr_is_unchipped, false);
                 plr.unchipped = plr_is_unchipped;
                 if (plr.body != null) {
+#if FULLGAME
+                    if (Util.GameIsFull()) ChipState.ApplyGameplay(plr);
+                    else
+#endif
                     plr.SetUnchipped(plr_is_unchipped) ;
                 }
 
@@ -1063,13 +1068,8 @@ public class WorldMP : CasualtiesTogetherSingleton {
                 WorldChunkSync.singleton.timer_TilemapSync = 10;
                 WorldChunkSync.singleton.timer_TilemapFluidSync = 10;
 
-                if (plr.LateJoin) {
-                    foreach (LayerModifier layerModifier in LayerModifier.availableModifiers) {
-                        if (layerModifier.active) {
-                            Multiplayer.Server_SendSimpleMessageToOneClient((byte)NetmsgId.CLIENT_Announce_LayerModifier, plr.playerId, (knetid)layerModifier.modifierIndex, true);
-                        }
-                    }
-                }
+                if (plr.LateJoin && !world.generatingWorld)
+                    WorldGeneration_ApplyLayerModifiers_MultiplayerPatch.Announce(plr.playerId);
 
 #if FULLGAME
                 if (plr.LateJoin && Util.GameIsFull()) LayerBuildingStream.RegisterNearby();

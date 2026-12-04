@@ -197,7 +197,8 @@ internal static class FixInvSync
 					Done.Add(pair.Key);
 					continue;
 				}
-				if (MoveCommit.Held(info.syncId) || MoveCommit.StaleContainer(info) ||
+				if (info.ThrowPredictionActive() || MoveCommit.StaleDropSeat(info) ||
+					MoveCommit.Held(info.syncId) || MoveCommit.StaleContainer(info) ||
 					ItemSync.HoldContainerReseat(info) || TargetMissing(info))
 					continue;
 				try

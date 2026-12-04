@@ -369,7 +369,7 @@ internal static class ConsoleSaveAndQuit_Slots {
         if (command == null) return;
         var original = command.action;
         command.action = args => {
-            if (!SaveSlots.Enabled || !Net.IsRunning || SavesystemPatch.PreserveSave || !Util.IsInWorld()) { original(args); return; }
+            if (!Util.GameIsFull() || !Net.IsRunning || SavesystemPatch.PreserveSave || !Util.IsInWorld()) { original(args); return; }
             if (!Net.IsServer) { SaveSlots.Report("只有主机可以保存并退出。", null); return; }
             if (Con.IsConsoleOpen()) ConsoleScript.instance.ToggleActiveState();
             SaveCurrentLayerExit.Request();

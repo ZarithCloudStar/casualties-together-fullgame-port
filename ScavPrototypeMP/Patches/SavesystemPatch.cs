@@ -183,7 +183,11 @@ public static class SaveSystem_SaveGame_MultiplayerPatch {
                         // Deliberately do not persist Multiplayer.rules. The
                         // current lobby rules are authoritative on every load.
                 dict[AchievementBreakSync.SaveHeaderKey] = SteamManager.disableAchievements;
+#if FULLGAME
+                        SavedLayerModifier.WriteMultiplayer(dict, midlevel);
+#else
                         dict["MODIFIER"] = midlevel ? (WorldMP.GetLayerModifier()?.modifierIndex ?? -1) : -1;
+#endif
                         dict["PLRPOS"] = ScavPlayer.BodyToPlayerDict.ToDictionary(x => x.Value.GetPersistentId(), x => (x.Key.transform.position.x, x.Key.transform.position.y));
 #if FULLGAME
                         var poses = PlayerPlacementCheckpoint.Capture();
@@ -359,6 +363,16 @@ public static class SaveSystem_LoadGame_MultiplayerPatch {
         // the per-player load. the lobby walk calls back in with force set, and this is the pass that applied the body.
         if (force)
             PlayerCheckpoint.ReadCrafted(SavesystemPatch.savedatapathreplacement);
+#if FULLGAME
+        if (!Net.IsRunning && __runOriginal && __state && world != null) {
+            try {
+                var save = SaveSlots.ReadRoot(SavesystemPatch.savedatapathreplacement);
+                SavedLayerModifier.Queue(world, save);
+            } catch (Exception ex) {
+                log.warn("LAYER-MODIFIER: unable to read single-player save metadata: " + ex.Message);
+            }
+        }
+#endif
         if (deleteVanillaAfter) {
             deleteVanillaAfter = false;
             try {
@@ -407,14 +421,18 @@ public static class SaveSystem_LoadGame_MultiplayerPatch {
 
 
                                 if (MIDLEVEL) {
-                                    var MODIFIER = (int)jObject.GetValue("MODIFIER");
-                                    if (MODIFIER != -1) {
+#if FULLGAME
+                                    SavedLayerModifier.Queue(world, jObject);
+#else
+                                    var MODIFIER = jObject.Value<int?>("MODIFIER") ?? -1;
+                                    if ((uint)MODIFIER < (uint)LayerModifier.availableModifiers.Length) {
                                         world.StartCoroutine(Util._CoroutineCallLambdaWhen(Util.IsWorldGenerated, () => {
                                             var mod = LayerModifier.availableModifiers[MODIFIER];
                                             mod.Initialize(world);
                                             mod.active = true;
                                         }));
                                     }
+#endif
                                 }
 
 

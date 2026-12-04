@@ -525,6 +525,8 @@ internal static class WorldObjectSnapshot {
             }
         }
         ApplyPresentation(go, record, final);
+        if (final && go.TryGetComponent<SpikeStabberScript>(out var spike) && spike.activated)
+            SpikeSpentPose.Restore(spike);
     }
     internal static void ApplyFields(GameObject go, List<WorldObjectComponent> components, bool final) {
         if (components == null) return;

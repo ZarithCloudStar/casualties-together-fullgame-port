@@ -27,7 +27,7 @@ internal static class ChipState {
 
     internal static bool UniformUnchipped() {
         try {
-            if (Util.IsInWorld()) return WorldGeneration.unchipped;
+            if (Util.IsInWorld() && !SavedLayerModifier.SolarFlareActive) return WorldGeneration.unchipped;
             var settings = WorldMP.runSettings;
             if (settings != null && settings.TryGetValue("unchipped", out var value) && value is bool flag) return flag;
         } catch (Exception ex) {
@@ -92,8 +92,13 @@ internal static class ChipState {
 
     internal static void ApplyGameplay(ScavPlayer player) {
         if (!Util.GameIsFull() || !Net.IsRunning || player == null) return;
-        player.SetUnchipped(player.modUnchipped);
+        player.SetUnchipped(player.modUnchipped || SavedLayerModifier.SolarFlareActive);
         if (player.IsLocal) AdoptLocal(player.modUnchipped);
+    }
+
+    internal static void ApplyLayerGameplay() {
+        foreach (var player in ScavPlayer.ClientIdToPlayerDict.Values)
+            ApplyGameplay(player);
     }
 
     // Call only on the server. A disconnected/null player is not a chipped
@@ -103,6 +108,7 @@ internal static class ChipState {
         if (!Net.IsRunning) return WorldGeneration.unchipped;
         if (!Net.IsServer) throw new InvalidOperationException("ChipState queries require the authoritative server.");
         if (player == null) throw new ArgumentNullException(nameof(player));
+        if (SavedLayerModifier.SolarFlareActive) return true;
         if (!Multiplayer.rules.UnchippedIsIndividual) return UniformUnchipped();
         return player.modUnchipped;
     }
@@ -111,6 +117,7 @@ internal static class ChipState {
         get {
             if (!Net.IsRunning) return WorldGeneration.unchipped;
             if (!Net.IsServer) throw new InvalidOperationException("ChipState queries require the authoritative server.");
+            if (SavedLayerModifier.SolarFlareActive) return true;
             if (!Multiplayer.rules.UnchippedIsIndividual) return UniformUnchipped();
             foreach (var player in ScavPlayer.ClientIdToPlayerDict.Values)
                 if (player != null && player.IsHost) return IsUnchipped(player);
@@ -212,7 +219,8 @@ internal static class ChipState_RunPresetPatch {
 [HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.SetUnchipped))]
 internal static class ChipState_LocalPresentationPatch {
     static void Prefix(ref bool unchipped) {
-        if (Util.GameIsFull() && Net.IsRunning && Net.IsClient && ScavPlayer.LocalPlayer != null)
+        if (Util.GameIsFull() && Net.IsRunning && Net.IsClient && ScavPlayer.LocalPlayer != null &&
+            !SavedLayerModifier.ApplyingUnchipped && !SavedLayerModifier.SolarFlareActive)
             unchipped = ScavPlayer.LocalPlayer.modUnchipped;
     }
 }

@@ -29,7 +29,7 @@ const byte KindSawWear = 12;
 #endif
 
 const float ContactReach = 32f;
-const float SpikeWindow = 2f;
+internal const float SpikeWindow = 2f;
 const float BearWindow = 0.75f;
 const float BoomWindow = 2f;
 const float ManifestWindow = 1.25f;
@@ -51,7 +51,6 @@ public HashSet<ushort> who;
 
 static readonly Dictionary<int, Window> windows = new Dictionary<int, Window>();
 static readonly Dictionary<int, float> turretNext = new Dictionary<int, float>();
-static readonly Dictionary<int, float> stabbed = new Dictionary<int, float>();
 static readonly List<Boom> booms = new List<Boom>();
 static readonly List<Collider2D> hidden = new List<Collider2D>();
 static readonly List<bool> hiddenWas = new List<bool>();
@@ -106,11 +105,12 @@ var writer = Net.CreateWriter(NetmsgId.CLIENT_TrapState);
 writer.Put(kind);
 writer.Put(id);
 writer.Put(cooldown);
-Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: ServerMain.AllClientIdsExceptHost);
+Net.Server_SendToClients(DeliveryMethod.ReliableOrdered, writer, clientIds: ServerMain.AllClientIdsExceptHost);
 }
 
 static void RelayOf(byte kind, Component trap, float cooldown) {
-if (trap != null && NetObjectRegistry.TryGetSyncInfo(trap, out var si))
+if (trap == null || !NetObjectRegistry.TryGetSyncInfo(trap, out var si))
+    return;
 Relay(kind, si.syncId, cooldown);
 }
 
@@ -265,13 +265,19 @@ Object.Destroy(trap.transform.GetChild(0).gameObject);
 }
 
 internal static void SpikeNow(SpikeStabberScript spike, Component hit, Body body) {
-if (spike == null || body == null || !Util.IsBodyLocal(body))
+if (spike != null && spike.activated && body != null && Util.IsBodyLocal(body))
+RollSpike(spike, body, hit);
+}
+
+internal static void PredictSpikeContact(SpikeStabberScript spike, Collider2D hit, Body body) {
+if (!NetObjectRegistry.TryGetSyncInfo(spike, out var si) || si.ItemUnavailable || si.go != spike.gameObject)
 return;
+// The local victim rolls the hit immediately. Only the host spends the trap.
 RollSpike(spike, body, hit);
 }
 
 internal static void SpikeFromAnim(SpikeStabberScript spike) {
-if (!Net.IsRunning || spike == null)
+if (!Net.IsRunning || spike == null || !spike.activated)
 return;
 var cam = PlayerCamera.main;
 if (cam != null && cam.body != null && Util.IsBodyLocal(cam.body))
@@ -284,8 +290,10 @@ if (spike == null) return;
 // CheckStab. That used to let the same already-spent trap roll local
 // knockback again every time the anim/event repeated. The marker is on the
 // trap object itself, so a newly spawned trap is independent.
-if (spike.GetComponent<SpikeConsumed>() != null) return;
+if (spike.TryGetComponent<SpikeConsumed>(out _)) return;
 spike.gameObject.AddComponent<SpikeConsumed>();
+if (Net.IsClient && touch != null && touch.TryGetComponent<Body>(out var directBody))
+directBody.Ragdoll();
 ushort mask = 0;
 var hits = Physics2D.RaycastAll(spike.transform.position, spike.transform.up, 6f);
 for (int i = 0; i < hits.Length; i++) {
@@ -302,18 +310,10 @@ mask |= bit;
 if (mask == 0 && touch != null && touch.TryGetComponent<Limb>(out var touched) && touched.body == body)
 mask = Bit(touched);
 if (mask == 0) {
-// the anim still played. the host has to spend its copy or the next sync rearms this one.
+// Contact spends the trap even when the damage roll misses.
 TellSpike(spike, body, 0);
 return;
 }
-
-int key = spike.GetInstanceID() ^ body.GetInstanceID();
-float now = Time.unscaledTime;
-if (stabbed.TryGetValue(key, out var until) && now < until)
-return;
-stabbed[key] = now + 1.2f;
-if (stabbed.Count > 400)
-stabbed.Clear();
 
 Each(body, mask, limb => ApplySpikeLimb(spike, limb));
 Sound.Play("loudStab", spike.transform.position);
@@ -325,15 +325,28 @@ TellSpike(spike, body, mask);
 }
 
 static void TellSpike(SpikeStabberScript spike, Body body, ushort mask) {
-if (!NetObjectRegistry.TryGetSyncInfo(spike, out var si))
-return;
 if (Net.IsClient) {
+if (NetObjectRegistry.TryGetSyncInfo(spike, out var si))
 Send(KindSpike, si.syncId, mask);
 return;
 }
 if (mask != 0 && body != null && body.TryGetNetBody(out var nb))
 Publish(nb);
-Relay(KindSpike, si.syncId, 0f);
+}
+
+internal static void SpikeActivatedOnHost(SpikeStabberScript spike) {
+    var si = NetObjectRegistry.Server_EnsureItemIsNetworkRegistered(spike.gameObject);
+    if (si == null || si.ItemUnavailable || si.go != spike.gameObject) {
+        log.warn($"[spike] host registration failed instance={spike.GetInstanceID()} pos={spike.transform.position}");
+        return;
+    }
+
+    OpenWindow(KindSpike, si.syncId, false, SpikeWindow);
+    si.PublishSpikeAttack();
+    // Existing replicas can play the attack as soon as the reliable event arrives.
+    // The entity snapshot still carries the spent state and the initial attack tick.
+    Relay(KindSpike, si.syncId, si.Version + 1);
+    log.l($"[spike] host spent id={si.syncId} version={si.Version} instance={spike.GetInstanceID()} pos={spike.transform.position} state={si.specialdata1.Value} attackTick={si.specialdata2.Value - 1}");
 }
 
 static void ApplySpikeLimb(SpikeStabberScript spike, Limb limb) {
@@ -1592,6 +1605,13 @@ static void RecvState(knetid _, NetDataReader reader) {
 reader.Get(out byte kind);
 reader.Get(out knetid id);
 reader.Get(out float cooldown);
+if (kind == KindSpike) {
+    // The float carries this entity generation plus one for spikes. Zero was
+    // used by the old unversioned packet.
+    if (NetObjectRegistry.TryGetSyncInfo(id, out var spikeInfo) && cooldown == spikeInfo.Version + 1)
+        spikeInfo.ReceiveSpikeAttack();
+    return;
+}
 if (!NetObjectRegistry.TryGetSyncInfo(id, out var si) || si.go == null)
 return;
 if (kind == KindJump && si.go.TryGetComponent<JumpPadScript>(out var pad)) {
@@ -1603,8 +1623,6 @@ PlayJump(pad);
 RaiseIfIdle(coil, (byte)Mathf.Clamp(Mathf.CeilToInt(cooldown), 0, 255));
 else if (kind == KindBear && si.go.TryGetComponent<BearTrap>(out var bear))
 SpendBear(bear);
-else if (kind == KindSpike && si.go.TryGetComponent<SpikeStabberScript>(out var spike) && !spike.activated)
-spike.Stab();
 else if (kind == KindGun && si.go.TryGetComponent<GunmineScript>(out var gun)) {
 bool idle = gun.cooldown <= 0f;
 RaiseGun(gun, (byte)Mathf.Clamp(Mathf.CeilToInt(cooldown), 0, 255));
@@ -1659,14 +1677,12 @@ if (mask == 0) {
 OpenWindow(KindSpike, id, spike.activated, SpikeWindow);
 if (!spike.activated)
 spike.Stab();
-RelayOf(KindSpike, spike, 0f);
 return true;
 }
 if (!TakeWindow(KindSpike, id, nb.netId, spike.activated, SpikeWindow))
 return false;
 if (!spike.activated)
 spike.Stab();
-RelayOf(KindSpike, spike, 0f);
 Each(nb.body, mask, limb => ApplySpikeLimb(spike, limb));
 if (spike.spikeRenderer != null)
 spike.spikeRenderer.sprite = spike.hitSpikeSprite;
@@ -1790,11 +1806,16 @@ return false;
 static class SpikeStabberScript_OnTrigger_TrapClaim {
 static bool Prefix(SpikeStabberScript __instance, Collider2D collision, ref bool __state) {
 __state = __instance.activated;
+if (!Net.IsRunning || Net.IsServer)
 return !TrapClaim.SkipRemote(collision);
+if (!__state && collision != null && collision.TryGetComponent<Rigidbody2D>(out var rb) && !rb.isKinematic &&
+    !TrapClaim.SkipRemote(collision) && TrapClaim.IsLocal(collision, out var body))
+TrapClaim.PredictSpikeContact(__instance, collision, body);
+return false;
 }
 
 static void Postfix(SpikeStabberScript __instance, Collider2D collision, bool __state) {
-if (!Net.IsRunning || __state)
+if (!Net.IsRunning || !Net.IsServer || __state)
 return;
 if (!TrapClaim.IsLocal(collision, out var body))
 return;
@@ -1852,3 +1873,4 @@ Sound.Play("reload", __instance.transform.position);
 return false;
 }
 }
+

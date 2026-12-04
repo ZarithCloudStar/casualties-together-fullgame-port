@@ -486,34 +486,57 @@ public static class WorldGeneration_ApplyLayerModifiers_MultiplayerPatch {
     public static bool Prefix(WorldGeneration __instance) {
         //if (WorldgenMP.current_instruction != null && WorldgenMP.current_instruction.apply_modifiers == false) {   return false;  }
 
+        if (Net.IsClient) return false;
+#if FULLGAME
+        if (SavedLayerModifier.TryRestore(__instance, WorldMP.aaaaaaaaaaaaaaaaaaaaaaaaaaa != null)) return false;
+#endif
         if (Net.IsRunning) {
-            if (Net.IsClient 
-                || WorldMP.aaaaaaaaaaaaaaaaaaaaaaaaaaa != null // but also saveload does it on its own
-            ) {
-                return false; // its controlled by server
-            }
+            if (WorldMP.aaaaaaaaaaaaaaaaaaaaaaaaaaa != null) return false;
             __instance.generatingWorld = true; // because some modifiers spawn shit, i dont want to trigger the server to send all the spawned entities lol
         }
         return true;
     }
 
     public static void Postfix(WorldGeneration __instance) {
-        if (Net.IsRunning) {
-            if (Net.IsServer) {
-                // tell everyone what layer modifier has been applied
-                foreach (LayerModifier layerModifier in LayerModifier.availableModifiers) {
-                    if (layerModifier.active) {
-                        log.l($"SERVER: Sending layer modifier: {nameof(layerModifier)}  index: {layerModifier.modifierIndex}");
-
-                        Multiplayer.Server_SendRelayMessageToClients((byte)NetmsgId.CLIENT_Announce_LayerModifier, (knetid)layerModifier.modifierIndex, true, false);
-                    }
-                }
-            }
-        }
+        if (Net.IsRunning && Net.IsServer) Announce();
         sent_to_clients = true;
 
     }
+
+    internal static void Announce(knetid? client = null) {
+        foreach (var modifier in LayerModifier.availableModifiers) {
+            if (!modifier.active) continue;
+            var writer = Net.CreateWriter(NetmsgId.CLIENT_Announce_LayerModifier);
+            writer.Put((ushort)modifier.modifierIndex);
+#if FULLGAME
+            if (modifier is TurbulentModifier) writer.Put(Physics2D.gravity.y);
+#endif
+            if (client is knetid id) Net.Server_SendTo(DeliveryMethod.ReliableOrdered, writer, id);
+            else Net.Server_SendToClients(DeliveryMethod.ReliableOrdered, writer, clientIds: ServerMain.AllClientIdsExceptHost);
+            log.l($"SERVER: Sending layer modifier index={modifier.modifierIndex} depth={WorldGeneration.world.biomeDepth} recipient={client?.ToString() ?? "all"}");
+        }
+    }
 }
+
+#if FULLGAME
+[HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.ApplySpecificModifier))]
+static class WorldGeneration_ApplySpecificModifier_MultiplayerPatch {
+    static void Postfix(WorldGeneration __instance, int index) {
+        if (!Net.IsRunning || !Net.IsServer || SavedLayerModifier.Find(index) is not LayerModifier modifier) return;
+        SavedLayerModifier.SetTitle(__instance, modifier);
+        if (modifier is UnchippedModifier) ChipState.ApplyLayerGameplay();
+        WorldGeneration_ApplyLayerModifiers_MultiplayerPatch.Announce();
+    }
+}
+
+[HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.ResetLayerModifiers))]
+static class WorldGeneration_ResetLayerModifiers_ChipPatch {
+    static void Prefix(out bool __state) => __state = Net.IsRunning && SavedLayerModifier.SolarFlareActive;
+    static void Postfix(bool __state) {
+        if (__state) ChipState.ApplyLayerGameplay();
+    }
+}
+#endif
 
 
 

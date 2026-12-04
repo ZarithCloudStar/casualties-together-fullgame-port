@@ -886,7 +886,6 @@ public class SyncInfo : PredictableEntityLogic {
     bool poseReset;
     bool poseSeen;
     byte posePrevData;
-    internal ThrowOpening throwOpening;
 
     void NotePositionSync() {
         lastPositionUpdateTime = Time.realtimeSinceStartupAsDouble;
@@ -1099,7 +1098,7 @@ public class SyncInfo : PredictableEntityLogic {
                 NetObjectRegistry.SyncRegistry[go] = this;
             }
             if (!Net.IsServer) {
-                ApplyPacketToObject();
+                ApplyPacketToObject(initial: true);
             }
 
             return true;
@@ -1396,6 +1395,47 @@ public class SyncInfo : PredictableEntityLogic {
     const float NullGoRetryDelay = 0.4f;
     float nullGoRetryAt;
 
+    const float SpentSpike = -1f;
+    float spikeAttackExpiresAt;
+    bool spikeAttackReceived;
+    bool spikeAttackPlayed;
+
+    internal void PublishSpikeAttack() {
+        // The first snapshot can contain the collision that created this entity.
+        // Keep the attack tick alongside the persistent spent bit for that case.
+        spikeAttackExpiresAt = Time.unscaledTime + TrapClaim.SpikeWindow;
+        specialdata2.Value = ServerManager.Tick + 1;
+        specialdata1.Value = 1;
+    }
+
+    internal void ReceiveSpikeAttack() {
+        if (!IsClient || ClientManager != Net.ClientEntityManager || ItemUnavailable || spikeAttackPlayed)
+            return;
+        spikeAttackReceived = true;
+        if (go != null && go.TryGetComponent<SpikeStabberScript>(out var spike))
+            ApplySpikeAttack(spike, initial: false);
+    }
+
+    void ApplySpikeAttack(SpikeStabberScript spike, bool initial) {
+        bool reliable = spikeAttackReceived;
+        spikeAttackReceived = false;
+        bool live = !spikeAttackPlayed && (reliable || HasLiveSpikeAttack(initial)) && SpikeSpentPose.PlayAttack(spike);
+        spikeAttackPlayed |= live;
+        if (!live && !spike.activated)
+            SpikeSpentPose.Restore(spike);
+        log.l($"[spike] guest spent id={syncId} version={Version} instance={spike.GetInstanceID()} pos={spike.transform.position} state={specialdata1.Value} initial={initial} live={live} reliable={reliable}");
+    }
+
+    bool HasLiveSpikeAttack(bool initial) {
+        float attack = specialdata2.Value;
+        if (attack == 0f)
+            return !initial; // Old hosts only published the spent bit.
+        if (attack == SpentSpike)
+            return false;
+        int age = LiteEntitySystem.Utils.SequenceDiff(ClientManager.ServerTick, (ushort)(attack - 1));
+        return age >= 0 && age < TrapClaim.SpikeWindow * Net.ServerEntitySendRate;
+    }
+
     void RetryNullObject() {
         float now = Time.unscaledTime;
         if (now < nullGoRetryAt)
@@ -1409,7 +1449,10 @@ public class SyncInfo : PredictableEntityLogic {
 
         try {
             if (IsServer) {
-                ThrowOpening.Tick(this);
+                if (spikeAttackExpiresAt != 0 && Time.unscaledTime >= spikeAttackExpiresAt) {
+                    spikeAttackExpiresAt = 0;
+                    specialdata2.Value = SpentSpike;
+                }
                 // Lifetime changes must leave the server even when a settled
                 // rigidbody/disabled tracker is no longer writing snapshots.
                 if (freshitemdrop.Value && go != null) {
@@ -1421,6 +1464,7 @@ public class SyncInfo : PredictableEntityLogic {
                 //}
             } else if (IsClient) {
                 if (ItemUnavailable) {
+                    EndThrowPrediction("unavailable");
                     RemoveClientItemReplica();
                     return;
                 }
@@ -1830,11 +1874,7 @@ public class SyncInfo : PredictableEntityLogic {
         return false;
     }
 
-    internal void WriteObjectIntoPacket() => WriteObjectState(null);
-
-    internal void WriteThrowOpeningPacket(Rigidbody2D body) => WriteObjectState(body);
-
-    void WriteObjectState(Rigidbody2D openingBody) {
+    internal void WriteObjectIntoPacket() {
         EnsureParts();
 #if FULLGAME
         checkpointKey.Value = go != null ? (go.GetComponent<WorldSnapshotRestored>()?.networkKey ?? 0) : 0;
@@ -1854,9 +1894,9 @@ public class SyncInfo : PredictableEntityLogic {
                 //    _rotation.Value = rb.rotation;
                 //} else 
                 {
-                    _position.Value = openingBody != null ? openingBody.position : (Vector2)go.transform.position;
+                    _position.Value = (Vector2)go.transform.position;
 
-                    FloatAngle newRot = openingBody != null ? openingBody.rotation : go.transform.rotation.eulerAngles.z;
+                    FloatAngle newRot = go.transform.rotation.eulerAngles.z;
                     newRot.Normalize();
                     newRot.Degrees = Mathf.Round(newRot.Degrees);
                     _rotation.Value = newRot;
@@ -1965,6 +2005,8 @@ public class SyncInfo : PredictableEntityLogic {
                 specialdata1.Value = corpse.GetOrAddComponent<CorpseScriptMultiplayerRewrite>().corpseSpriteIndex;
             } else if (b.TryGetComponent(out SpikeStabberScript spike)) {
                 specialdata1.Value = spike.activated.ToByte();
+                if (spike.activated && specialdata2.Value == 0f)
+                    specialdata2.Value = SpentSpike;
             } else if (b.TryGetComponent(out BearTrap bear)) {
                 specialdata1.Value = bear.activated.ToByte();
             } else if (b.TryGetComponent(out JumpPadScript pad)) {
@@ -2100,14 +2142,14 @@ public class SyncInfo : PredictableEntityLogic {
     }
 
 
-    void ApplyPacketToObject() {
+    void ApplyPacketToObject(bool initial = false) {
         updateTimer = 0;
 
         if (go.TryGetComponent(out Item item)) {
             UpdateItem(item);
             if (go != null) UpdateLiquids();
         } else if (go.TryGetComponent(out BuildingEntity b)) {
-            UpdateBuilding();
+            UpdateBuilding(b, initial);
         }
 
     }
@@ -2136,6 +2178,8 @@ public class SyncInfo : PredictableEntityLogic {
     }
 
     void UpdateTransform() {
+        if (ThrowPredictionActive())
+            return;
         byte data = container_data1.Value;
         // first sight is a spawn, not a release. a held byte clears the hold.
         bool released = data == 0 && poseSeen && posePrevData != 0;
@@ -2146,6 +2190,7 @@ public class SyncInfo : PredictableEntityLogic {
         }
         if (data != 0) {
             poseHold = false;
+            throwCorrectionUntil = 0f;
         } else if (released && !poseFresh) {
             poseHold = true;
         }
@@ -2157,6 +2202,7 @@ public class SyncInfo : PredictableEntityLogic {
             return;
         }
         if (IsItem() && go.transform.parent != null) {
+            throwCorrectionUntil = 0f;
             return;
         }
         // the round trip window. CheckIgnore clears it, and Update already owns that call.
@@ -2266,7 +2312,21 @@ public class SyncInfo : PredictableEntityLogic {
 
         Vector2 pos;
         float angle;
+        if (throwResumePending) {
+            throwResumePending = false;
+            poseReset = false;
+            _poseGlide = false;
+            throwCorrectionOffset = currentPos - (Vector2)_position.Value;
+            throwCorrectionAngle = Mathf.DeltaAngle(_rotation.Value.Degrees, currentAngle);
+            throwCorrectionUntil = Time.fixedTime + ThrowCorrectionDuration;
+            LogThrow("applied world snapshot");
+        }
         bool poseSnap = GlidePose(out pos, out angle);
+        if (Time.fixedTime < throwCorrectionUntil) {
+            float remaining = Mathf.Clamp01((throwCorrectionUntil - Time.fixedTime) / ThrowCorrectionDuration);
+            pos += throwCorrectionOffset * remaining;
+            angle += throwCorrectionAngle * remaining;
+        }
 #if FULLGAME
         if (Net.IsClient && isRigid && go.GetComponent<LaserDroneScript>() != null) {
             rb.position = pos;
@@ -2377,6 +2437,8 @@ public class SyncInfo : PredictableEntityLogic {
     void UpdateItemContainer() {
         if (go == null || item == null)
             return;
+        if (ThrowPredictionActive() || MoveCommit.StaleDropSeat(this))
+            return;
         // A previously loose replica can receive a carried byte before the
         // parent. Suspend physics while waiting, too; do not teleport it every
         // packet against the local physics simulation.
@@ -2406,26 +2468,34 @@ public class SyncInfo : PredictableEntityLogic {
             if (container_data1.Value < 200)
                 CraftCommit.FinishAside(item);
             if (run && container_data1.Value == 0) {
+                // A local hand drop may still be reseated by the host's older
+                // held byte. A short predicted-drop intent lets the loose byte
+                // detach even when the parent is our own body.
+                bool predictedDrop = MoveCommit.ConsumePredictedDrop(syncId, Version);
                 // still on us. a ground byte there is the rubberband. a real drop already let go. theirs still comes off.
                 // a dismembered arm is not a hold. the host drop published 0 and this copy has to let go of the machete.
-                bool deadHold = OnDismemberedLimb(go.transform.parent);
-                if (go.transform.parent != null && (!Ours(go.transform.parent) || deadHold)) {
+                Transform parent = go.transform.parent;
+                bool detach = parent != null && (!Ours(parent) || OnDismemberedLimb(parent) || predictedDrop);
+                if (detach) {
                     // SafeUnloadItem writes the local hand pose back to _position.
                     // The loose byte already carries the host's first throw pose.
                     Vector2 loosePose = _position.Value;
                     FloatAngle looseRot = _rotation.Value;
-                    var ici = ItemSync.ItemGetContainerInfo(item);
-                    ItemSync.SafeUnloadItem(ici);
+                    ItemSync.DetachToWorld(item);
                     _position.Value = loosePose;
                     _rotation.Value = looseRot;
                 }
                 // dropitem can leave it in their slot. sim stays off and the overlap never sees it, so ctrl and a hover miss a visible item.
                 // a loose copy with the quiet already gone is the same: the rigidbody is still asleep.
-                if (item != null && item.transform.parent != null && (!Ours(item.transform.parent) || OnDismemberedLimb(item.transform.parent)))
-                    HeldSeat.Detach(item);
-                else if (item != null && item.transform.parent == null)
+                else if (item.transform.parent == null)
                     HeldSeat.Release(item);
+                if (predictedDrop && log.verbose)
+                    log.l($"[drop] loose snapshot sync={syncId}:{Version} detach={detach} loose={item != null && item.transform.parent == null}");
             } else if (run) {
+            if (throwResumePending) {
+                LogThrow("applying carried snapshot");
+                throwResumePending = false;
+            }
             // still loose on this machine. sit on the owner while the slot or bag parent lands.
             if (!Net.IsServer && go.transform.parent == null)
                 go.transform.position = SpawnNearOwner();
@@ -2437,6 +2507,7 @@ public class SyncInfo : PredictableEntityLogic {
                         if (container_data1.Value == 100) { // wearing
                             go.transform.position = nb.transform.position;
                             if (!item.Stats.wearable) {
+                                ItemSync.SafeUnloadItem(ici);
                                 nb.body.AutoPickUpItem(item);
                             } else {
                                 ItemSync.Body_ForceWearWearable(nb.body, item);
@@ -2444,7 +2515,7 @@ public class SyncInfo : PredictableEntityLogic {
                         } else {
 							var slot = container_data1.Value - 200;
                             CraftCommit.ReleaseIfLeaving(item, slot);
-                            bool slotOk = nb.body.slots != null && slot >= 0 && slot < nb.body.slots.Length;
+                            bool slotOk = nb.body.slots != null && slot >= 0 && slot < nb.body.slots.Length && nb.body.slots[slot] != null;
                             bool stole = false;
                             if (slotOk && nb.body.slots[slot].limb != null && nb.body.slots[slot].limb.dismembered) {
                                 HeldSeat.Detach(item);
@@ -2464,9 +2535,7 @@ public class SyncInfo : PredictableEntityLogic {
                                     // no open slot used to leave it loose, and the retry logged that forever.
                                     int? open = SlotHold.NextOpen(nb.body);
                                     if (open.HasValue) {
-                                        nb.body.PickUpItem(item, open.Value, true);
-                                        if (!nb.body.HoldingItem(item))
-                                            HeldSeat.Seat(nb.body, item, open.Value);
+                                        ItemSync.MoveToSlot(nb.body, item, open.Value);
                                         if (nb.IsBodyLocal())
                                             parked = item;
                                     } else
@@ -2476,11 +2545,7 @@ public class SyncInfo : PredictableEntityLogic {
                                     CraftCommit.StepAside(occupant);
                             }
                             if (slotOk && !stole)
-                                nb.body.PickUpItem(item, slot, true);
-                            // the stock seat no-ops when the slot has a non-item child or the item is hands-only.
-                            // parking the copy on the body root left it loose for alt view.
-                            if (slotOk && !stole && !nb.body.HoldingItem(item))
-                                HeldSeat.Seat(nb.body, item, slot);
+                                ItemSync.MoveToSlot(nb.body, item, slot);
                         }
                         if (nb.IsBodyLocal()) {
                             ItemSync.RecordAndApplyInvState(nb.body);
@@ -2493,8 +2558,10 @@ public class SyncInfo : PredictableEntityLogic {
                         // chest already broke. putting the rag back turns physics off.
                         if (ItemSync.BrokenBag(container_si, container_si.container))
                             ItemSync.ParentTestChest("chest skip apply", item, container_si.go);
-                        else
+                        else {
+                            ItemSync.SafeUnloadItem(ici);
                             ItemSync.Container_ForceLoadItem(item, container_si.container);
+                        }
                     } 
                 }
             } else {
@@ -2675,8 +2742,7 @@ public class SyncInfo : PredictableEntityLogic {
         }
     }
 
-    void UpdateBuilding() {
-        var b = go.GetComponent<BuildingEntity>();
+    void UpdateBuilding(BuildingEntity b, bool initial) {
         b.SetHealth(Mathf.Max(0f, condition), false);
         // death fx lives in Update, and the client skips that Update so the loot is not rolled twice.
         if (Net.IsClient && b.GetHealth() < 0.5f && !b.indestructible)
@@ -2693,22 +2759,8 @@ public class SyncInfo : PredictableEntityLogic {
         if (b.TryGetComponent(out CorpseScript corpse)) {
             corpse.GetComponent<SpriteRenderer>().sprite = corpse.startSprites[specialdata1];
         } else if (b.TryGetComponent(out SpikeStabberScript spike)) {
-            var isActivated = specialdata1.Value.ToBool();
-            if (isActivated != spike.activated) {
-                if (isActivated) {
-                    spike.Stab();
-                } else {
-
-                    if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(spike.transform.position, "RESET SPIKE", Color.cyan);
-
-                    var anim = spike.GetComponent<Animator>();
-                    anim.Play("SpikeStab", -1, 0);
-                    anim.speed = 0;
-
-                    spike.activated = false;
-
-                }
-            }
+            if (spikeAttackReceived || (specialdata1.Value != 0 && !spike.activated))
+                ApplySpikeAttack(spike, initial);
         } else if (b.TryGetComponent(out BearTrap bear)) {
             if (specialdata1.Value > 0)
                 TrapClaim.SpendBear(bear);
@@ -2753,16 +2805,9 @@ public class SyncInfo : PredictableEntityLogic {
     }
 
     // returns true if item should be put in the new container
-    bool CheckIfContainerIsWrong(ItemSync.ItemsContainerInfo ici) { // called only when container should be a container and NOT an inventory
-        if (ici.containerExtraData1 != container_data1.Value || ici.knetid != container_netId.Value ||
-            ici.containerVer != container_ver.Value) {
-            ItemSync.SafeUnloadItem(ici);
-            return true;
-        } else {
-            return false;
-        }
-        return true;
-    }
+    bool CheckIfContainerIsWrong(ItemSync.ItemsContainerInfo ici) =>
+        ici.containerExtraData1 != container_data1.Value || ici.knetid != container_netId.Value ||
+        ici.containerVer != container_ver.Value;
 
 
     public bool IsContactDangerous() {
@@ -2966,22 +3011,100 @@ public class SyncInfo : PredictableEntityLogic {
             lastUpdateTick = newTick;
         }
     }
+    const float ThrowCorrectionDuration = 0.12f;
     double predictedThrowUntil;
+    double predictedThrowStarted;
+    knetid predictedThrowId;
+    byte predictedThrowVersion;
+    Item predictedThrowItem;
+    bool throwSawMotion;
+    double throwQuietSince;
+    bool throwLoggedHeld;
+    bool throwLoggedLoose;
+    bool throwResumePending;
+    float throwCorrectionUntil;
+    Vector2 throwCorrectionOffset;
+    float throwCorrectionAngle;
 
-    internal void IgnoreHeldStateForThrow() {
-        // Enough for the throw request round trip, not long enough to hide a repickup.
-        float wait = Mathf.Clamp(0.45f + ClientMain.RTT_IN_SECONDS_with_margin, 0.45f, 1.0f);
-        predictedThrowUntil = Time.realtimeSinceStartupAsDouble + wait;
+    internal bool HasThrowPrediction => predictedThrowUntil > 0.0 || throwResumePending ||
+        throwCorrectionUntil > Time.fixedTime;
+
+    internal void BeginThrowPrediction(Item thrown) {
+        float wait = Mathf.Clamp(0.65f + ClientMain.RTT_IN_SECONDS_with_margin, 0.65f, 0.9f);
+        predictedThrowStarted = Time.realtimeSinceStartupAsDouble;
+        predictedThrowUntil = predictedThrowStarted + wait;
+        predictedThrowId = syncId;
+        predictedThrowVersion = Version;
+        predictedThrowItem = thrown;
+        throwSawMotion = throwLoggedHeld = throwLoggedLoose = throwResumePending = false;
+        throwQuietSince = 0.0;
+        throwCorrectionUntil = 0f;
+        LogThrow($"local start window={wait:F2}s");
+    }
+
+    internal void EndThrowPrediction(string reason, bool reconcile = false) {
+        if (predictedThrowUntil <= 0.0)
+            return;
+        LogThrow($"window end reason={reason}");
+        predictedThrowUntil = 0.0;
+        predictedThrowItem = null;
+        throwResumePending = reconcile;
+        if (reconcile && container_data1.Value == 0) {
+            // Do not treat reconciliation as the first loose pose of an unpredicted release.
+            poseSeen = true;
+            posePrevData = 0;
+            poseHold = poseReset = false;
+        }
+    }
+
+    internal bool ThrowPredictionActive() {
+        if (predictedThrowUntil <= 0.0)
+            return false;
+        if (predictedThrowId != syncId || predictedThrowVersion != Version ||
+            predictedThrowItem == null || predictedThrowItem.gameObject != go ||
+            predictedThrowItem.transform.parent != null) {
+            EndThrowPrediction("item changed parent or replica");
+            return false;
+        }
+
+        double now = Time.realtimeSinceStartupAsDouble;
+        bool loose = container_data1.Value == 0;
+        if (loose && lastPositionUpdateTime > predictedThrowStarted) {
+            Vector2 velocity = _velocity.Value;
+            bool moving = velocity.sqrMagnitude > 0.25f || Mathf.Abs(angvel) > 5f;
+            if (moving)
+                throwQuietSince = 0.0;
+            else if (throwSawMotion && throwQuietSince == 0.0)
+                throwQuietSince = now;
+            // Zero velocity can be left over from the slot. Require fresh world pose
+            // and a brief rest after motion, or the host locking the rigidbody.
+            if (!rb_dynamic.Value || itemLock.Value || (throwQuietSince > 0.0 && now - throwQuietSince >= 0.08)) {
+                EndThrowPrediction("host settled", reconcile: true);
+                return false;
+            }
+            throwSawMotion |= moving;
+        }
+        if (now >= predictedThrowUntil) {
+            EndThrowPrediction("timeout", reconcile: true);
+            return false;
+        }
+        if (loose ? !throwLoggedLoose : !throwLoggedHeld) {
+            if (loose) throwLoggedLoose = true;
+            else throwLoggedHeld = true;
+            LogThrow($"ignored {(loose ? "loose" : "carried")} snapshot");
+        }
+        return true;
+    }
+
+    void LogThrow(string action) {
+        if (!log.verbose)
+            return;
+        float error = go != null ? Vector2.Distance(go.transform.position, _position.Value) : 0f;
+        log.l($"[throw] {action} sync={predictedThrowId}:{predictedThrowVersion} " +
+            $"ms={(Time.realtimeSinceStartupAsDouble - predictedThrowStarted) * 1000:F0} data={container_data1.Value} error={error:F3}");
     }
 
     public bool IsIgnored() {
-        if (predictedThrowUntil > 0.0) {
-            // A stale held state can reseat the local throw. Loose samples use the regular receiver.
-            if (container_data1.Value != 0 && Time.realtimeSinceStartupAsDouble < predictedThrowUntil)
-                return true;
-            predictedThrowUntil = 0.0;
-        }
-
         if (pendingAcks > 0) {
             if (Time.realtimeSinceStartupAsDouble < pendingAckDeadline) {
                 return true;
@@ -3536,6 +3659,7 @@ public class LESKrokNetClientPeer : AbstractNetPeer {
     public override int GetMaxUnreliablePacketSize() => 1000;
     public override string ToString() => this.GetType().Name;
 }
+
 
 
 

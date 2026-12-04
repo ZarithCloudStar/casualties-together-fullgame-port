@@ -110,6 +110,57 @@ public static class MoveCommit {
         return Exclusive.Contains(id);
     }
 
+    // A hand/tool drop starts on the client. Until the host's loose byte
+    // arrives, the old held byte can otherwise reseat the item into the local
+    // hand. Keep the intent briefly so the loose byte may detach even when the
+    // parent is still the local body.
+    struct PredictedDrop {
+        public byte version;
+        public float until;
+        public byte sourceData;
+        public knetid sourceBody;
+        public byte sourceVersion;
+    }
+
+    static readonly Dictionary<ushort, PredictedDrop> PredictedDrops = new Dictionary<ushort, PredictedDrop>();
+
+    internal static void NotePredictedDrop(Item item, InventorySlot source) {
+        if (!Net.IsClient || Applying || Busy() || item == null || source == null || source.body == null ||
+            !ItemSync.TryGetSyncInfo(item, out SyncInfo si) || si == null || si.syncId.id == 0)
+            return;
+        source.body.TryGetNetBody(out var owner);
+        bool sourceReady = owner != null && owner.syncBody != null;
+        if (PredictedDrops.Count >= 512)
+            PredictedDrops.Clear();
+        PredictedDrops[si.syncId] = new PredictedDrop {
+            version = si.Version,
+            until = Time.realtimeSinceStartup + 2f,
+            sourceData = (byte)(200 + source.slot),
+            sourceBody = sourceReady ? owner.netId : default,
+            sourceVersion = sourceReady ? ContainerLink.VersionOf(owner) : (byte)0,
+        };
+        if (log.verbose)
+            log.l($"[drop] predicted sync={si.syncId}:{si.Version} slot={source.slot} loose={item.transform.parent == null}");
+    }
+
+    static bool TryGetPredictedDrop(ushort id, byte version, out PredictedDrop drop) {
+        if (!PredictedDrops.TryGetValue(id, out drop))
+            return false;
+        if (drop.version != version || Time.realtimeSinceStartup >= drop.until) {
+            PredictedDrops.Remove(id);
+            return false;
+        }
+        return true;
+    }
+
+    internal static bool StaleDropSeat(SyncInfo si) =>
+        TryGetPredictedDrop(si.syncId, si.Version, out var drop) &&
+        drop.sourceBody.id != 0 && si.container_data1.Value == drop.sourceData && si.container_netId.Value == drop.sourceBody &&
+        si.container_ver.Value == drop.sourceVersion;
+
+    internal static bool ConsumePredictedDrop(ushort id, byte version) =>
+        TryGetPredictedDrop(id, version, out _) && PredictedDrops.Remove(id);
+
 	internal static bool Held(Item item) {
         if (item == null || !ItemSync.TryGetSyncInfo(item, out SyncInfo si) || si == null)
             return false;
@@ -648,10 +699,7 @@ public static class MoveCommit {
             owner.body.DropItem(move.destSlot);
             Note(occupant, touched);
         }
-        ItemSync.SafeUnloadItem(item);
-        owner.body.PickUpItem(item, move.destSlot, true);
-        if (!owner.body.HoldingItem(item))
-            HeldSeat.Seat(owner.body, item, move.destSlot);
+        ItemSync.MoveToSlot(owner.body, item, move.destSlot);
         Note(item, touched);
         return MoveReason.Ok;
     }
@@ -767,6 +815,7 @@ public static class MoveCommit {
                 if (row.data == GoneRow) {
                     if (NetObjectRegistry.TryGetSyncInfo(row.item, out SyncInfo si) && si != null && si.Version == row.itemVer) {
                         Latches.Remove(row.item);
+                        ConsumePredictedDrop(row.item, row.itemVer);
                         si.RetireClientItemReplica();
                     }
                     continue;
@@ -833,7 +882,8 @@ public static class MoveCommit {
     }
 
     static void ApplyRow(Row row) {
-        if (!ItemSync.TryGetItem(row.item, out SyncInfo si, out Item item) || si.Version != row.itemVer)
+        if (!ItemSync.TryGetItem(row.item, out SyncInfo si, out Item item) || si.Version != row.itemVer ||
+            si.ThrowPredictionActive())
             return;
         if (!ResolveRowTarget(row, out Container container, out NetBody owner)) {
             Latches.Remove(row.item);
@@ -841,44 +891,34 @@ public static class MoveCommit {
         }
         // A container byte from before the reply must not move the item back.
         BagSleep.Wake(item);
-        ItemSync.ItemsContainerInfo ici = ItemSync.ItemGetContainerInfo(item);
-        if (ici.containerExtraData1 == row.data && ici.knetid.id == row.net && ici.containerVer == row.destVer) {
-            if (row.data == 0)
-                HeldSeat.Release(item);
-            return;
-        }
+        bool predictedDrop = ConsumePredictedDrop(row.item, row.itemVer);
+        if (predictedDrop && log.verbose)
+            log.l($"[drop] receipt sync={row.item}:{row.itemVer} data={row.data} parent={item.transform.parent?.name ?? "world"}");
         if (row.data == 0) {
-            NoteLatch(row);
-            ItemSync.SafeUnloadItem(item);
-            HeldSeat.Release(item);
-            return;
-        }
-        if (row.data == 1) {
-            NoteLatch(row);
-            ItemSync.SafeUnloadItem(item);
-            ItemSync.Container_ForceLoadItem(item, container);
-            return;
-        }
-        if (row.data == 100) {
-            // Body_ForceWearWearable unloads and validates before changing the parent.
-            if (owner.body == null || !ItemSync.Body_ForceWearWearable(owner.body, item))
+            // A native unload can write the old hand pose into the replica.
+            var position = si._position.Value;
+            ItemSync.DetachToWorld(item);
+            si._position.Value = position;
+        } else if (row.data == 1) {
+            if (item.transform.parent != container.transform) {
+                ItemSync.SafeUnloadItem(item);
+                ItemSync.Container_ForceLoadItem(item, container);
+            }
+        } else if (row.data == 100) {
+            if (!ItemSync.Body_ForceWearWearable(owner.body, item))
                 return;
-            NoteLatch(row);
-            return;
+        } else {
+            int slot = row.data - 200;
+            if (owner.body.slots == null || slot >= owner.body.slots.Length || owner.body.slots[slot] == null)
+                return;
+            Item occupant = owner.body.GetItem(slot);
+            if (occupant != null && occupant != item)
+                owner.body.DropItem(slot);
+            ItemSync.MoveToSlot(owner.body, item, slot);
+            if (owner.IsBodyLocal())
+                ItemSync.RecordAndApplyInvState(owner.body);
         }
-        int slot = row.data - 200;
-        if (owner.body.slots == null || slot < 0 || slot >= owner.body.slots.Length || owner.body.slots[slot] == null)
-            return;
         NoteLatch(row);
-        Item occupant = owner.body.GetItem(slot);
-        if (occupant != null && occupant != item)
-            owner.body.DropItem(slot);
-        ItemSync.SafeUnloadItem(item);
-        owner.body.PickUpItem(item, slot, true);
-        if (!owner.body.HoldingItem(item))
-            HeldSeat.Seat(owner.body, item, slot);
-        if (owner.IsBodyLocal())
-            ItemSync.RecordAndApplyInvState(owner.body);
     }
 
     static Book BookFor(knetid playerId, uint session) {
@@ -959,6 +999,7 @@ public static class MoveCommit {
         Guard.Clear();
         Newest.Clear();
         Latches.Clear();
+        PredictedDrops.Clear();
         Gesture.Clear();
         Books.Clear();
         _fromNet = 0;
@@ -969,3 +1010,4 @@ public static class MoveCommit {
         _session = 0;
     }
 }
+

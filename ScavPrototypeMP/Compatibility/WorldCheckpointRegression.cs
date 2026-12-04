@@ -82,6 +82,7 @@ internal static class WorldCheckpointRegression {
     }
     internal static void Tick() {
         if (!Enabled || !Net.IsRunning) return;
+        if (LayerModifierRegression.Enabled) { LayerModifierRegression.Tick(); return; }
         SteamManager.disableAchievements = true;
         if (Net.IsClient && CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
         if (Net.IsServer && !starting && PreRunScript.instance != null && !CharacterReadyGate.Blocked && ScavPlayer.ClientIdToPlayerDict.Count >= (LoadOnly ? 1 : 2)) {

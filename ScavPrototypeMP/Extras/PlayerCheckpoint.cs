@@ -501,7 +501,11 @@ public static class PlayerCheckpoint {
             dict[AchievementBreakSync.SaveHeaderKey] = SteamManager.disableAchievements;
             dict["PLRCHARS"] = ScavPlayer.ClientIdToPlayerDict.Values.Where(p => p != null && p.body != null)
                 .ToDictionary(p => p.GetPersistentId(), p => p.body.charType);
+#if FULLGAME
+            SavedLayerModifier.WriteMultiplayer(dict, midlevel);
+#else
             dict["MODIFIER"] = midlevel ? (WorldMP.GetLayerModifier()?.modifierIndex ?? -1) : -1;
+#endif
             // Keep everyone's coordinates so a mid-layer save resumes exactly there.
             var positions = new Dictionary<string, (float, float)>();
             if (Util.GameIsFull()) {

@@ -97,6 +97,9 @@ namespace Together
             var rules = JObject.Parse(File.ReadAllText(Path.Combine(root, "mp_rules.json")));
             rules.Remove(FreshHostKey);
             rules["LEVEL"] = false; rules["MODIFIER"] = -1; rules["PLRPOS"] = new JObject();
+#if FULLGAME
+            rules.Remove(SavedLayerModifier.GravityKey);
+#endif
             using (var output = new MemoryStream())
             {
                 using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true))

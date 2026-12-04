@@ -199,7 +199,12 @@ internal static class SpSaveSlots {
                     if (currentLayer) {
                         int depth = world.biomeDepth;
                         world.biomeDepth--;
-                        try { SaveSystem.SaveGame(); }
+                        try {
+                            SaveSystem.SaveGame();
+                            var save = SaveSlots.ReadRoot(DirectoryPath);
+                            SavedLayerModifier.WriteSinglePlayer(save);
+                            File.WriteAllBytes(Path.Combine(DirectoryPath, "save.sv"), SaveSystem.Zip(save.ToString(Formatting.None)));
+                        }
                         finally { world.biomeDepth = depth; }
                         PlayerCamera.main.ToMainMenu();
                     } else {

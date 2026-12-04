@@ -2139,8 +2139,9 @@ pack.Apply(pb);
 }
 
 if (pack.IncludeRagData() && !reader.EndOfData && pb.piggybacking_on == null) {
-ClientMain.ReadRagdollPacket(ref reader, pb.body);
+ClientMain.ReadRagdollPacket(ref reader, pb.body, facingRight: pack.FacingRight);
 }
+pb.syncBody.WriteBodyData(pack.climbing);
 #if FULLGAME
 if (Util.GameIsFull() && plr.ServerPlayerState.spawn_placement_completed && pb.piggybacking_on == null) {
 var position = pb.GetPosition();

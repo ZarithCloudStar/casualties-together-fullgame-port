@@ -3,6 +3,7 @@ using HarmonyLib;
 using LiteEntitySystem;
 using LiteNetLib;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -322,7 +323,7 @@ public class ClientMain : MonoBehaviour {
     }
 
 
-    public static void ReadRagdollPacket(ref LiteNetLib.Utils.NetDataReader reader, Body body, bool updateRagdollState = true) {
+    public static void ReadRagdollPacket(ref LiteNetLib.Utils.NetDataReader reader, Body body, bool updateRagdollState = true, bool? facingRight = null) {
         if (body == null || body.limbs == null || reader.AvailableBytes != body.limbs.Length * RagdollLimbPoseBytes) return;
         Vector2 center = default;
         if (Net.IsServer) {
@@ -343,6 +344,10 @@ public class ClientMain : MonoBehaviour {
             reader.SetPosition(start);
         }
         if (updateRagdollState) body.Ragdoll();
+        // World-space limb poses must be applied to the same mirrored rig as
+        // the sender. A direction change also invalidates the old render pose.
+        bool facingChanged = facingRight is bool right && right != body.isRight;
+        if (facingChanged) body.ForceSwitchDir(facingRight.Value);
 
         foreach (var limb in body.limbs) {
             reader.Get(out Vector2 limb_rb_position);
@@ -351,11 +356,12 @@ public class ClientMain : MonoBehaviour {
             reader.Get(out short limb_rb_angularVelocity);
 
             if (limb != null && !limb.dismembered && limb.rb != null &&
-                Vector2.SqrMagnitude(limb.rb.position - limb_rb_position) > _RAGDOLL_DIST_MARGIN) {
+                (facingChanged || Vector2.SqrMagnitude(limb.rb.position - limb_rb_position) > _RAGDOLL_DIST_MARGIN)) {
                 // The pose is transported from limb.rb. Moving only the Transform
                 // leaves the Rigidbody2D/joints at their old positions, which makes
                 // the remote head/torso/legs visually separate until Stand() snaps
                 // them back. Teleport the physics body itself.
+                if (facingChanged) limb.transform.SetPositionAndRotation(limb_rb_position, Quaternion.Euler(0f, 0f, limb_rb_rotation));
                 limb.rb.position = limb_rb_position;
                 limb.rb.rotation = limb_rb_rotation;
                 limb.rb.velocity = limb_rb_velocity;
@@ -906,41 +912,44 @@ public class ClientMain : MonoBehaviour {
 
 
 
-	[ClientReceiver((byte)NetmsgId.CLIENT_Announce_LayerModifier)]
-	static void ClientReceiver__Announce_LayerModifier(knetid _, LiteNetLib.Utils.NetDataReader reader) {
+    static int layerModifierGeneration;
 
-		reader.Get(out ushort modifierindex);
+    [ClientReceiver((byte)NetmsgId.CLIENT_Announce_LayerModifier)]
+    static void ClientReceiver__Announce_LayerModifier(knetid _, LiteNetLib.Utils.NetDataReader reader) {
+        reader.Get(out ushort index);
+        if (index >= LayerModifier.availableModifiers.Length) return;
+        float? gravity = null;
+#if FULLGAME
+        if (LayerModifier.availableModifiers[index] is TurbulentModifier && reader.AvailableBytes >= sizeof(float)) {
+            reader.Get(out float value);
+            gravity = value;
+        }
+#endif
+        Util.StartCoroutine(ApplyAnnouncedLayerModifier(LayerModifier.availableModifiers[index], layerModifierGeneration, gravity));
+    }
 
-		var lm = LayerModifier.availableModifiers[modifierindex];
+    static IEnumerator ApplyAnnouncedLayerModifier(LayerModifier modifier, int generation, float? gravity) {
+        while (Net.IsClient && generation == layerModifierGeneration &&
+            (!Util.IsWorldGenerated() || SharedMain.LocalWorldIsGenerating)) yield return null;
+        if (!Net.IsClient || generation != layerModifierGeneration || modifier.active) yield break;
 
-		Plugin.log.LogInfo($"CLIENT: Received layer modifier: {nameof(lm)}  index: {lm.modifierIndex}");
-
-        Util.CallLambdaWhenWorldGenerates(() => {
-
-            lm.Initialize(WorldGeneration.world);
-            lm.active = true;
-
-            if (log.verbose) log.l($"Applied layer modifier {lm.GetType()}");
-
-            //OG: WorldGeneration.ApplyLayerModifiers 
-            var body = PlayerCamera.main.body;
-
-            var pf = Locale.GetOther("layermodifier" + lm.modifierIndex);
-            var dsc = Locale.GetOther("layermodifier" + lm.modifierIndex + "dsc");
-
-            WorldGeneration.world.layerPrefix = (pf);
-            WorldGeneration.world.layerDescription = (dsc);
-
-            Do_The_Modifier_Announcement(pf, dsc);
-        });
-
-	}
-
-
-
+        var world = WorldGeneration.world;
+#if FULLGAME
+        SavedLayerModifier.Apply(world, modifier, WorldSnapshotTransfer.SnapshotMode, gravity);
+        if (modifier is UnchippedModifier) ChipState.ApplyLayerGameplay();
+#else
+        modifier.Initialize(world);
+        modifier.active = true;
+        world.layerPrefix = Locale.GetOther("layermodifier" + modifier.modifierIndex);
+        world.layerDescription = Locale.GetOther("layermodifier" + modifier.modifierIndex + "dsc");
+#endif
+        log.l($"LAYER-MODIFIER: client applied depth={world.biomeDepth} index={modifier.modifierIndex}");
+        Do_The_Modifier_Announcement(world.layerPrefix, world.layerDescription);
+    }
 
 	[ClientReceiver((byte)NetmsgId.CLIENT_Announce_RegenerateWorld)]
 	static void ClientReceiver__Announce_RegenerateWorld(knetid _, LiteNetLib.Utils.NetDataReader reader) {
+        layerModifierGeneration++;
 #if FULLGAME
         WorldSnapshotTransfer.AwaitGenerationMode();
 #endif
@@ -1121,6 +1130,7 @@ public class ClientMain : MonoBehaviour {
 
     [ClientReceiver((byte)NetmsgId.StartGameAnnouncement)]
 	static void ClientReceiver_StartGameAnnouncement(knetid _, LiteNetLib.Utils.NetDataReader reader) {
+        layerModifierGeneration++;
 #if FULLGAME
         WorldSnapshotTransfer.AwaitGenerationMode();
 #endif

@@ -71,7 +71,8 @@ internal static class SyncInfoPark {
     static bool CanPark(SyncInfo si, bool afterApply) {
         if (!IsActive || si.IsLocal || si.IsLocalControlled || si.ItemUnavailable ||
             si.ClientManager != Net.ClientEntityManager || WorldSnapshotTransfer.BlockClientObjects ||
-            WorldSnapshotTransfer.Applying || si.container_data1.Value != 0 || si.freshitemdrop.Value) {
+            WorldSnapshotTransfer.Applying || si.container_data1.Value != 0 || si.freshitemdrop.Value ||
+            si.HasThrowPrediction) {
             return false;
         }
 

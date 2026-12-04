@@ -162,19 +162,135 @@ static class XalorisScript_Start_MultiplayerPatch {
 
 [HarmonyPatch(typeof(SpikeStabberScript), nameof(SpikeStabberScript.Stab))]
 static class SpikeStabberScript_Stab_MultiplayerPatch {
-    static void Postfix(SpikeStabberScript __instance) {
-        __instance.GetComponent<Animator>().speed = 1;
-        if (Net.IsRunning) {
-            if (NetObjectRegistry.TryGetSyncInfoOrRegister(__instance, out var si)) {
-                if (Net.IsServer) {
-                    
-                } else {
-                    si.SetIgnoreTimeForRoundTrip();
-                }
-            }
-        }
+    static void Prefix(SpikeStabberScript __instance, out bool __state) {
+        __state = __instance.activated;
+        if (Net.IsRunning && __instance.TryGetComponent(out Animator animator))
+            animator.keepAnimatorStateOnDisable = true;
     }
 
+    static void Postfix(SpikeStabberScript __instance, bool __state) {
+        if (!Net.IsRunning || !__instance.activated)
+            return;
+
+        // A spike can fire in the same frame that its replica was constructed.
+        __instance.GetComponent<BuildingEntity>().skipDescriptionSet = true;
+        if (Net.IsServer && !__state) {
+            SpikeStabberDiagnostics.Activated(__instance);
+            TrapClaim.SpikeActivatedOnHost(__instance);
+        }
+    }
+}
+
+// A fresh spike can receive its attack before the animator initializes. A
+// checkpoint or an older spent spike starts directly at the final pose.
+internal sealed class SpikeSpentPose : MonoBehaviour {
+    float playAttackUntil;
+
+    internal static bool PlayAttack(SpikeStabberScript spike) {
+        if (!spike.TryGetComponent(out Animator animator))
+            return false;
+        if (animator.isActiveAndEnabled && animator.isInitialized) {
+            if (spike.TryGetComponent<SpikeSpentPose>(out var pending)) {
+                pending.enabled = false;
+                Destroy(pending);
+            }
+            spike.Stab();
+        } else {
+            spike.activated = true;
+            spike.GetOrAddComponent<SpikeSpentPose>().playAttackUntil = Time.unscaledTime + TrapClaim.SpikeWindow;
+        }
+        return true;
+    }
+
+    internal static void Restore(SpikeStabberScript spike) {
+        spike.activated = true;
+        spike.GetOrAddComponent<SpikeSpentPose>();
+    }
+
+    void LateUpdate() {
+        if (TryGetComponent(out Animator animator)) {
+            if (!animator.isInitialized || !animator.isActiveAndEnabled)
+                return;
+            if (Time.unscaledTime < playAttackUntil) {
+                GetComponent<SpikeStabberScript>().Stab();
+                Destroy(this);
+                return;
+            }
+            animator.keepAnimatorStateOnDisable = true;
+            bool fireEvents = animator.fireEvents;
+            animator.fireEvents = false;
+            try {
+                animator.Play("SpikeStab", 0, 1f);
+                animator.Update(0f);
+            } finally {
+                animator.fireEvents = fireEvents;
+            }
+        }
+        GetComponent<BuildingEntity>().description = Locale.GetBuilding("spikestabberdscused");
+        Destroy(this);
+    }
+}
+
+internal static class SpikeStabberDiagnostics {
+    sealed class Seen {
+        internal bool Activated;
+        internal bool HealthChanged;
+        internal bool SetZero;
+    }
+
+    static readonly ConditionalWeakTable<SpikeStabberScript, Seen> BySpike = new();
+
+    internal static void Activated(SpikeStabberScript spike) {
+        Seen seen = BySpike.GetOrCreateValue(spike);
+        if (seen.Activated)
+            return;
+        seen.Activated = true;
+        var building = spike.GetComponent<BuildingEntity>();
+        log.l($"[spike] host instance={spike.GetInstanceID()} activated=false->true " +
+            $"blockPlacedOn={building?.blockPlacedOn} hp={building?.GetHealth():F2}\n{new System.Diagnostics.StackTrace(1, true)}");
+    }
+
+    internal static void HealthWrite(BuildingEntity building, float value, string source) {
+        if (!Net.IsRunning || !Net.IsServer || building == null ||
+            !building.TryGetComponent(out SpikeStabberScript spike))
+            return;
+        HealthChange(building, spike, building.GetHealth(), value, source);
+    }
+
+    static void HealthChange(BuildingEntity building, SpikeStabberScript spike, float before, float after, string source) {
+        Seen seen = BySpike.GetOrCreateValue(spike);
+        bool changed = !seen.HealthChanged && before != after;
+        bool setZero = !seen.SetZero && after == 0f;
+        if (!changed && !setZero)
+            return;
+        seen.HealthChanged |= changed;
+        seen.SetZero |= setZero;
+        log.l($"[spike] host instance={spike.GetInstanceID()} blockPlacedOn={building.blockPlacedOn} " +
+            $"source={source} hp={before:F2}->{after:F2} firstChange={changed} firstZero={setZero}\n" +
+            new System.Diagnostics.StackTrace(1, true));
+    }
+
+    [HarmonyPatch]
+    static class NativeHealthSetter {
+        static bool Prepare() => AccessTools.PropertySetter(typeof(BuildingEntity), "health") != null;
+        static System.Reflection.MethodBase TargetMethod() => AccessTools.PropertySetter(typeof(BuildingEntity), "health");
+        static void Prefix(BuildingEntity __instance, float __0) => HealthWrite(__instance, __0, "BuildingEntity.health");
+    }
+
+    [HarmonyPatch(typeof(BuildingEntity), nameof(BuildingEntity.CheckDamage))]
+    static class NativeDamage {
+        static void Prefix(BuildingEntity __instance, out (SpikeStabberScript spike, float health) __state) {
+            __state = default;
+            if (Net.IsRunning && Net.IsServer && __instance.TryGetComponent(out SpikeStabberScript spike))
+                __state = (spike, __instance.GetHealth());
+        }
+
+        static void Postfix(BuildingEntity __instance, (SpikeStabberScript, float) __state) {
+            var (spike, before) = __state;
+            if (spike != null && __instance.GetHealth() != before)
+                HealthChange(__instance, spike, before, __instance.GetHealth(), "BuildingEntity.CheckDamage");
+        }
+    }
 }
 
 [HarmonyPatch(typeof(JumpPadScript), nameof(JumpPadScript.OnCollisionEnter2D))]

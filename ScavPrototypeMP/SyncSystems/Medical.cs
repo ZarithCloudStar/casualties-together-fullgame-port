@@ -177,6 +177,35 @@ MoveCommit.PopApply();
 }
 }
 
+private static void PlaceRestoredLimb(Limb limb) {
+    var joint = limb.joint;
+    if (joint == null)
+        return;
+
+    joint.TryGetComponent<ClientMain.SavedHingeJointState>(out var rest);
+    if (joint.connectedBody == null && rest != null)
+        joint.connectedBody = rest.connectedBody;
+    var connected = joint.connectedBody;
+    if (connected == null)
+        return;
+
+    // A removed limb retains its old world pose. Align it with the current
+    // joint anchor before enabling its collider and joint again.
+    float referenceAngle = rest == null ? joint.referenceAngle : rest.referenceAngle;
+    float angle = connected.transform.eulerAngles.z + (limb.body.isRight ? referenceAngle : -referenceAngle);
+    var rotation = Quaternion.Euler(0f, 0f, angle);
+    var offset = rotation * Vector3.Scale(joint.anchor, limb.transform.lossyScale);
+    var position = connected.transform.TransformPoint(joint.connectedAnchor) - offset;
+    limb.transform.SetPositionAndRotation(position, rotation);
+    limb.rb.position = position;
+    limb.rb.rotation = angle;
+    limb.rb.simulated = connected.simulated;
+    if (connected.simulated) {
+        limb.rb.velocity = connected.GetPointVelocity(position);
+        limb.rb.angularVelocity = connected.angularVelocity;
+    }
+}
+
 public void Apply(Limb limb) {
 #if FULLGAME
 prosthetic.Apply(limb);
@@ -195,8 +224,13 @@ DropWorn(limb);
 }
 // a health snapshot is the final limb state. Limb.Dismember is an injury:
 // it damages connected limbs, drops items, and removes tourniquets.
+bool restored = !dismembered && limb.dismembered;
+if (restored)
+PlaceRestoredLimb(limb);
 limb.dismembered = dismembered;
 limb.gameObject.SetActive(!dismembered);
+if (restored)
+Util.RestoreDetachedLimb(limb, playersOnly: false);
 
 
 if (has_splint) {
@@ -322,13 +356,18 @@ public float actualOpiateReception;
 
 
 public CharacterHealthPainkillerStateSyncPacket(Body body) {
-var painkiller = body.GetComponent<Painkillers>();
+    if (body == null) return;
+    var painkiller = body.GetComponent<Painkillers>();
+    // A body can be torn down (disconnect/recreate) between the NetBody list
+    // snapshot and this packet. Do not let one missing component abort the
+    // whole health-sync coroutine.
+    if (painkiller == null) return;
 
-opiateAmount = painkiller.opiateAmount;
-opiateTolerance = painkiller.opiateTolerance;
-opiateReception = painkiller.opiateReception;
-antagonistAmount = painkiller.antagonistAmount;
-actualOpiateReception = painkiller.actualOpiateReception;
+    opiateAmount = painkiller.opiateAmount;
+    opiateTolerance = painkiller.opiateTolerance;
+    opiateReception = painkiller.opiateReception;
+    antagonistAmount = painkiller.antagonistAmount;
+    actualOpiateReception = painkiller.actualOpiateReception;
 }
 
 public void Apply(Body body) {
@@ -758,12 +797,6 @@ public void Apply(Body body) {
 
 var is_local = Util.IsBodyLocal(body);
 
-// regrow once when the snapshot's missing limbs do not match the rig.
-// agreeing packets must not rebuild the character every tick.
-if (body.IsAnyLimbMissing() && HasLimbStructureMismatch(body)) {
-Util.RegrowAllLimbs(body);
-}
-
 // limbs
 {
 limb0.Apply(body.limbs[0]);
@@ -920,25 +953,6 @@ if (body.TryGetNetBody(out var npc)) {
 npc.last_mood = happiness;
 }
 
-}
-
-private bool HasLimbStructureMismatch(Body body) {
-return
-body.limbs[0].dismembered != limb0.dismembered ||
-body.limbs[1].dismembered != limb1.dismembered ||
-body.limbs[2].dismembered != limb2.dismembered ||
-body.limbs[3].dismembered != limb3.dismembered ||
-body.limbs[4].dismembered != limb4.dismembered ||
-body.limbs[5].dismembered != limb5.dismembered ||
-body.limbs[6].dismembered != limb6.dismembered ||
-body.limbs[7].dismembered != limb7.dismembered ||
-body.limbs[8].dismembered != limb8.dismembered ||
-body.limbs[9].dismembered != limb9.dismembered ||
-body.limbs[10].dismembered != limb10.dismembered ||
-body.limbs[11].dismembered != limb11.dismembered ||
-body.limbs[12].dismembered != limb12.dismembered ||
-body.limbs[13].dismembered != limb13.dismembered ||
-body.limbs[14].dismembered != limb14.dismembered;
 }
 
 public override string ToString() {
@@ -1563,7 +1577,7 @@ internal static string DescribeBody(Body b) => b == null ? "null" :
 $"{b.GetComponent<NetBody>()?.bodyName}#{b.GetInstanceID()} local={b.IsBodyLocal()} pos={b.transform.position:F3}";
 
 static void TraceCursor(Vector2 cursor, Body hit) {
-if (!Net.IsRunning) return;
+if (!Net.IsRunning || !log.verbose) return;
 var hits = Physics2D.OverlapPointAll(cursor);
 log.l($"[woundview] cursor={cursor:F3} GetBodyOnPos={DescribeBody(hit)} hits=" +
 string.Join(";", hits.Select(c => $"{c.name}:Body={DescribeBody(c.GetComponent<Body>())}:Limb={DescribeBody(c.GetComponent<Limb>()?.body)}")));
@@ -1582,6 +1596,7 @@ if (col == null || !col.enabled || !col.gameObject.activeInHierarchy) continue;
 var closest = col.ClosestPoint(cursor);
 distance = Mathf.Min(distance, Vector2.Distance(cursor, closest));
 }
+if (b.limbs == null) return distance;
 foreach (var limb in b.limbs) {
 if (limb != null && !limb.dismembered && limb.gameObject.activeInHierarchy)
 distance = Mathf.Min(distance, Vector2.Distance(cursor, limb.transform.position));
@@ -1609,8 +1624,16 @@ return nearest;
 
 static void Postfix() {
 SessionLogGame.MedicalPanel();
-if (Net.IsRunning && WoundView.view != null)
-log.l($"[woundview] after-toggle open={IsOpen()} view.body={DescribeBody(WoundView.view.body)} name={WoundView.view.nameText.text}");
+var view = WoundView.view;
+if (Net.IsRunning && view != null && view.nameText != null)
+log.l($"[woundview] after-toggle open={IsOpen()} view.body={DescribeBody(view.body)} name={view.nameText.text}");
+}
+
+static Exception Finalizer(PlayerCamera __instance, Exception __exception) {
+if (__exception == null) return null;
+log.error($"[woundview] toggle failed: {__exception}");
+CloseHealthPanel(__instance);
+return null;
 }
 public static bool IgnoreNext = false;
 
@@ -1618,8 +1641,21 @@ public static GameObject CPRButton = null;
 
 
 public static void WoundView_SetTargetBody(Body b) {
+var cam = PlayerCamera.main;
+var view = WoundView.view;
+if (!ViewReady(cam, view) || !TargetReady(b, view)) {
+CloseHealthPanel(cam);
+return;
+}
+try {
+SetTargetBody(view, b);
+} catch (Exception e) {
+log.error($"[woundview] retarget failed: {e}");
+CloseHealthPanel(cam);
+}
+}
 
-var wv = WoundView.view;
+static void SetTargetBody(WoundView wv, Body b) {
 // always force set it idk
 wv.body = b;
 if (Net.IsRunning) log.l($"[woundview] set-target requested={DescribeBody(b)} view.body={DescribeBody(wv.body)}");
@@ -1805,23 +1841,36 @@ WoundViewIntegration.Apply(wv);
 }
 
 public static bool IsOpen() {
-return WoundView.view.gameObject.activeSelf;
+return WoundView.view != null && WoundView.view.gameObject.activeSelf;
+}
+
+static bool ViewReady(PlayerCamera cam, WoundView view) =>
+cam != null && cam.body != null && cam.woundView != null && cam.mainView != null &&
+view != null && cam.woundView == view.gameObject && view.napbutton != null &&
+view.nameText != null && view.bodyStatText != null && view.versionText != null;
+
+static bool TargetReady(Body body, WoundView view) {
+if (body == null || !body.gameObject.activeInHierarchy || body.limbs == null ||
+    view.limbLookingAt < 0 || view.limbLookingAt >= body.limbs.Length ||
+    body.limbs[view.limbLookingAt] == null)
+return false;
+return !Net.IsRunning || (body.TryGetNetBody(out var nb) && nb != null &&
+    nb.syncBody != null && !nb.syncBody.IsDestroyed);
 }
 
 // the panel turns the inventory hud off. stock turns it back on only after a refresh, and that refresh throws once the body is gone.
 public static bool HealthTargetGone() {
 var view = WoundView.view;
 if (view == null) return true;
-var b = view.body;
-if (b == null) return true;
-if (!Net.IsRunning) return false;
-if (!b.TryGetNetBody(out var nb)) return true;
-return nb.syncBody == null;
+return !TargetReady(view.body, view);
 }
 
 public static void CloseHealthPanel(PlayerCamera cam) {
 SessionLog.Mark("medical panel close (target unavailable)");
 body_to_open = null;
+var view = WoundView.view;
+if (view != null && (cam == null || view.gameObject != cam.woundView))
+view.gameObject.SetActive(false);
 if (cam == null) return;
 if (cam.woundView != null)
 cam.woundView.SetActive(false);
@@ -1831,6 +1880,10 @@ if (UIInGame.interaction_menu_target_body != null && PlayerCamera.main != null)
 UIInGame.StopPlayerInteractionMenu();
 }
 public static void OpenSpecificBody(Body b, bool sound = true) {
+if (b == null || PlayerCamera.main == null) {
+CloseHealthPanel(PlayerCamera.main);
+return;
+}
 if (IsOpen() && b == WoundView.view.body) {
 return;
 }
@@ -1840,14 +1893,18 @@ PlayerCamera.main.ToggleWoundView(sound);
 public static Body body_to_open = null;
 public static bool Prefix(PlayerCamera __instance, bool sound) {
 
-WoundView_UpdateView_MultiplayerPatch.lastHealerList.Clear();
-WoundView_UpdateView_MultiplayerPatch.ClearHealerUI();
-
-
 if (IgnoreNext) {
 IgnoreNext = false;
 return false;
 }
+
+var woundView = WoundView.view;
+if (!ViewReady(__instance, woundView) || WorldGeneration.world == null) {
+CloseHealthPanel(__instance);
+return false;
+}
+WoundView_UpdateView_MultiplayerPatch.lastHealerList.Clear();
+WoundView_UpdateView_MultiplayerPatch.ClearHealerUI();
 
 // already open on a body that left, or whose world just unloaded. dont let stock refresh it.
 if (IsOpen() && HealthTargetGone()) {
@@ -1857,6 +1914,10 @@ return false;
 
 
 if (!IsOpen()) { // woundview will get activated now
+if (!ReferenceEquals(body_to_open, null) && body_to_open == null) {
+CloseHealthPanel(__instance);
+return false;
+}
 if (Net.IsRunning) log.l($"[woundview] opening body_to_open={DescribeBody(body_to_open)} camera={DescribeBody(__instance.body)} owned={DescribeBody(ScavPlayer.LocalPlayer?.body)} sameKey={CoopKeybinds.IsWoundViewSameAsOG()}");
 
 if (body_to_open == null && Util.IsLocalBodyAlive() && CoopKeybinds.IsWoundViewSameAsOG() && UnityEngine.Input.GetKeyDown(KeyBinds.GetBind(CoopKeybinds.woundview))) {
@@ -1873,11 +1934,19 @@ body_to_open = b;
 }
 }
 
-if (body_to_open == null && UIInGame.SpectatorModeActive && Spectator.GetCameraFollow() != null && Spectator.GetCameraFollow().TryGetComponent(out Body targetbody)) {
-WoundView_SetTargetBody(targetbody);
-} else {
-WoundView_SetTargetBody(body_to_open ?? PlayerCamera.main.body);
+Body target = body_to_open;
+if (target == null && UIInGame.SpectatorModeActive) {
+var follow = Spectator.GetCameraFollow();
+if (follow != null)
+follow.TryGetComponent(out target);
 }
+if (target == null)
+target = __instance.body;
+if (!TargetReady(target, woundView) || woundView.workoutList == null) {
+CloseHealthPanel(__instance);
+return false;
+}
+SetTargetBody(woundView, target);
 }
 body_to_open = null;
 
@@ -2894,7 +2963,7 @@ if (dobreak) {
 
 timer_HealthUpdateSyncClients = -5;
 yield return null;
-tosync.RemoveAll(x => x == null || x.body == null || x.syncBody == null);
+tosync.RemoveAll(x => x == null || x.body == null || x.syncBody == null || x.body.GetComponent<Painkillers>() == null);
 
 // send the packet
 if (tosync.Count > 0) {
