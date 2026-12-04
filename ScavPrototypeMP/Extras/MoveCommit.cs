@@ -22,6 +22,11 @@ public enum MoveReason : byte {
     BadSlot = 5,
     BrokenBag = 6,
     StillSyncing = 7,
+    NonEmptyContainer = 8,
+    NestedContainer = 9,
+    ContainerLimits = 10,
+    ContainerCycle = 11,
+    ContainerOutOfRange = 12,
 }
 
 // one gesture, one try. host keeps the parent it has, or seats the batch and writes once.
@@ -32,12 +37,16 @@ public static class MoveCommit {
         public MoveKind kind;
         public ushort destNet;
         public byte destSlot;
+        public byte itemVer;
+        public byte destVer;
     }
 
     struct Row {
         public ushort item;
         public byte data;
         public ushort net;
+        public byte itemVer;
+        public byte destVer;
     }
 
     sealed class Attempt {
@@ -65,6 +74,8 @@ public static class MoveCommit {
     const float ResendSeconds = 2f;
     const float SettleSeconds = 8f;
     const int Remember = 64;
+    const int MoveWireBytes = 8;
+    const int RowWireBytes = 7;
     const byte UnresolvedRow = 3;
     const byte GoneRow = 4;
 
@@ -91,8 +102,7 @@ public static class MoveCommit {
 
     // the reply named this parent. ignore container bytes until they say the same thing, or this runs out.
     struct Latch {
-        public byte data;
-        public ushort net;
+        public Row row;
         public float until;
     }
 
@@ -113,8 +123,7 @@ public static class MoveCommit {
             return true;
         if (item == null || !ItemSync.TryGetSyncInfo(item, out SyncInfo si) || si == null)
             return false;
-        ushort id = si.syncId;
-        return id != 0 && Latches.ContainsKey(id);
+        return TryGetLatch(si.syncId, si.Version, out _);
     }
 
     internal static void Tick() {
@@ -127,15 +136,13 @@ public static class MoveCommit {
         _running = true;
         if (_session == 0)
             _session = (uint)UnityEngine.Random.Range(1, int.MaxValue);
-        if (Net.IsServer)
-            return;
         float now = Time.realtimeSinceStartup;
         DropIds.Clear();
         foreach (var pair in Attempts) {
             Attempt attempt = pair.Value;
             if (now >= attempt.expiresAt)
                 DropIds.Add(pair.Key);
-            else if (now - attempt.sentAt >= ResendSeconds)
+            else if (!Net.IsServer && now - attempt.sentAt >= ResendSeconds)
                 Send(attempt);
         }
         foreach (uint id in DropIds) Release(Attempts[id]);
@@ -276,6 +283,7 @@ public static class MoveCommit {
         if (si.ItemUnavailable ||
             (!ici.has_container && item.transform.parent != null)) return false;
         move.item = si.syncId;
+        move.itemVer = si.Version;
         if (ici.is_wearing) {
             move.kind = MoveKind.Worn;
             move.destNet = ici.body_netid;
@@ -283,12 +291,14 @@ public static class MoveCommit {
             move.kind = MoveKind.Slot;
             move.destNet = ici.body_netid;
             move.destSlot = ici.inv_slot_number;
-        } else if (ici.has_container && ici.container_si != null) {
+        } else if (ici.has_container) {
             move.kind = MoveKind.Bag;
-            move.destNet = ici.container_si.syncId;
+            if (ici.container_si != null)
+                move.destNet = ici.container_si.syncId;
         } else {
             move.kind = MoveKind.World;
         }
+        move.destVer = move.destNet == 0 ? (byte)0 : ici.containerVer;
         return true;
     }
 
@@ -323,12 +333,12 @@ public static class MoveCommit {
             return;
         }
         Receipt receipt = Commit(body, attempt.session, attempt.id, attempt.moves, out bool terminal);
-        if (terminal)
+        if (receipt != null && terminal)
+            Apply(receipt);
+        else if (terminal)
             Release(attempt);
         else
             attempt.sentAt = Time.realtimeSinceStartup;
-        if (receipt != null && terminal)
-            Apply(receipt);
     }
 
     static void Hold(Attempt attempt) {
@@ -405,6 +415,8 @@ public static class MoveCommit {
             writer.Put((byte)move.kind);
             writer.Put(move.destNet);
             writer.Put(move.destSlot);
+            writer.Put(move.itemVer);
+            writer.Put(move.destVer);
         }
         Net.Client_Send(DeliveryMethod.ReliableOrdered, writer);
         attempt.sentAt = Time.realtimeSinceStartup;
@@ -412,16 +424,22 @@ public static class MoveCommit {
 
     [ServerReceiver((byte)NetmsgId.SERVER_ItemMove)]
     static void Server_ItemMove(knetid clientId, NetDataReader reader) {
+        if (reader.AvailableBytes < 2 * sizeof(uint) + sizeof(byte))
+            return;
         uint session = reader.GetUInt();
         uint attempt = reader.GetUInt();
         int count = reader.GetByte();
+        if (reader.AvailableBytes != count * MoveWireBytes)
+            return;
         var moves = new List<Move>(count);
-        for (int i = 0; i < count && !reader.EndOfData; i++) {
+        for (int i = 0; i < count; i++) {
             var move = new Move {
                 item = reader.GetUShort(),
                 kind = (MoveKind)reader.GetByte(),
                 destNet = reader.GetUShort(),
                 destSlot = reader.GetByte(),
+                itemVer = reader.GetByte(),
+                destVer = reader.GetByte(),
             };
             moves.Add(move);
         }
@@ -452,8 +470,10 @@ public static class MoveCommit {
         if (body == null || !body.conscious)
             return Refuse(session, attempt, MoveReason.Unconscious, moves);
 
+        var bagWeight = new Dictionary<Container, float>();
         for (int i = 0; i < moves.Count; i++) {
-            MoveReason reason = Check(body, moves[i]);
+            Move move = moves[i];
+            MoveReason reason = Check(body, move);
             if (reason == MoveReason.StillSyncing) {
                 terminal = false;
                 return new Receipt {
@@ -466,15 +486,31 @@ public static class MoveCommit {
             }
             if (reason != MoveReason.Ok)
                 return Refuse(session, attempt, reason, moves);
+            if (move.kind == MoveKind.Bag && ResolveBag(move.destNet, move.destVer, out Container bag) == MoveReason.Ok) {
+                Item moving = FindServerItem(move.item, move.itemVer, out _);
+                if (moving != null && moving.transform.parent != bag.transform) {
+                    bagWeight.TryGetValue(bag, out float weight);
+                    bagWeight[bag] = weight + moving.totalWeight;
+                }
+            }
+        }
+        // Per-item CanHoldItem checks already ran; this catches a batch that only fits individually.
+        foreach (var pair in bagWeight) {
+            if (pair.Key.GetHoldingWeight() + pair.Value > pair.Key.maxWeight + 0.001f)
+                return Refuse(session, attempt, MoveReason.ContainerLimits, moves);
         }
 
-        var touched = new List<ushort>(moves.Count + 2);
+        var touched = new List<(ushort id, byte version)>(moves.Count + 2);
+        MoveReason applyReason = MoveReason.Ok;
         ItemSync.SuppressContainerWrite++;
         _commit++;
         _applying = true;
         try {
-            for (int i = 0; i < moves.Count; i++)
-                ApplyMove(body, moves[i], touched);
+            for (int i = 0; i < moves.Count; i++) {
+                applyReason = ApplyMove(moves[i], touched);
+                if (applyReason != MoveReason.Ok)
+                    break;
+            }
         } finally {
             _applying = false;
             _commit--;
@@ -482,7 +518,8 @@ public static class MoveCommit {
         }
 
         for (int i = 0; i < touched.Count; i++) {
-            if (!ItemSync.TryGetItemSyncInfo((knetid)touched[i], out SyncInfo si) || si == null)
+            var (id, version) = touched[i];
+            if (!ItemSync.TryGetItemSyncInfo((knetid)id, out SyncInfo si) || si.Version != version)
                 continue;
             if (si.go != null && si.go.transform.parent == null)
                 si.WriteObjectIntoPacket();
@@ -492,31 +529,29 @@ public static class MoveCommit {
 
         var rows = new List<Row>(touched.Count);
         for (int i = 0; i < touched.Count; i++)
-            rows.Add(Current(touched[i]));
+            rows.Add(Current(touched[i].id, touched[i].version));
         for (int i = 0; i < moves.Count; i++) {
             bool listed = false;
             for (int j = 0; j < rows.Count; j++) {
-                if (rows[j].item == moves[i].item)
+                if (rows[j].item == moves[i].item && rows[j].itemVer == moves[i].itemVer)
                     listed = true;
             }
             if (!listed)
-                rows.Add(Current(moves[i].item));
+                rows.Add(Current(moves[i].item, moves[i].itemVer));
         }
         return new Receipt {
             session = session,
             attempt = attempt,
-            accepted = Landed(moves, rows),
-            reason = MoveReason.Ok,
+            accepted = applyReason == MoveReason.Ok && Landed(moves, rows),
+            reason = applyReason,
             rows = rows,
         };
     }
 
     static MoveReason Check(Body body, Move move) {
-        Item item = FindServerItem(move.item, out bool gone);
-        if (gone)
-            return MoveReason.Missing;
+        Item item = FindServerItem(move.item, move.itemVer, out MoveReason itemReason);
         if (item == null)
-            return MoveReason.StillSyncing;
+            return itemReason;
         if (!ItemSync.CheckIfBodyCanStealThisItem(item, body))
             return MoveReason.Taken;
         if (!ItemSync.CheckIfBodyReachThisItem(item, body))
@@ -524,23 +559,14 @@ public static class MoveCommit {
         // owner drop stays. the host still has it in the slot until this lands, and that is the ask to let go.
         // the rubberband was a packet apply sending the same move. that one does not send.
         if (move.kind == MoveKind.World)
-            return MoveReason.Ok;
+            return move.destVer == 0 ? MoveReason.Ok : MoveReason.StillSyncing;
         if (move.kind == MoveKind.Bag) {
-            if (move.destNet == 0 || !NetObjectRegistry.TryGetSyncInfo(move.destNet, out SyncInfo box) || box == null)
-                return MoveReason.StillSyncing;
-            if (box.ItemUnavailable || NetObjectRegistry.IsSaveStateItem(box.go))
-                return MoveReason.Taken;
-            if (box.go == null)
-                return MoveReason.StillSyncing;
-            Container cont = box.container;
-            if (cont == null && !box.go.TryGetComponent(out cont))
-                return MoveReason.BrokenBag;
-            if (ItemSync.BrokenBag(box, cont))
-                return MoveReason.BrokenBag;
-            return MoveReason.Ok;
+            MoveReason reason = ResolveBag(move.destNet, move.destVer, out Container container);
+            return reason == MoveReason.Ok ? ItemSync.LoadWouldTake(container, item) : reason;
         }
-        if (!NetBody.TryGetNetBodyFromId(move.destNet, out NetBody owner) || owner.body == null)
-            return MoveReason.Unconscious;
+        MoveReason bodyReason = ResolveBody(move.destNet, move.destVer, out NetBody owner);
+        if (bodyReason != MoveReason.Ok)
+            return bodyReason;
         if (move.kind == MoveKind.Worn) {
             if (item.Stats == null || !item.Stats.wearable)
                 return MoveReason.BadSlot;
@@ -557,36 +583,65 @@ public static class MoveCommit {
         return MoveReason.Ok;
     }
 
-    static void ApplyMove(Body asker, Move move, List<ushort> touched) {
-		if (!ItemSync.TryGetItem(move.item, out _, out Item item) || item == null)
-            return;
-        BagSleep.Wake(item);
+    static MoveReason ResolveBag(ushort id, byte version, out Container container) {
+        container = null;
+        if (id == 0 || !NetObjectRegistry.TryGetSyncInfo(id, out SyncInfo box) || box == null)
+            return MoveReason.StillSyncing;
+        if (box.Version != version)
+            return MoveReason.Taken;
+        if (box.ItemUnavailable || box.IsRemoved || NetObjectRegistry.IsSaveStateItem(box.go))
+            return MoveReason.Taken;
+        if (box.go == null)
+            return MoveReason.StillSyncing;
+        container = box.container;
+        if (container == null && !box.go.TryGetComponent(out container))
+            return MoveReason.BrokenBag;
+        return ItemSync.BrokenBag(box, container) ? MoveReason.BrokenBag : MoveReason.Ok;
+    }
+
+    static MoveReason ResolveBody(ushort id, byte version, out NetBody owner) {
+        if (!NetBody.TryGetNetBodyFromId(id, out owner) || owner == null)
+            return version == 0 ? MoveReason.Unconscious : MoveReason.StillSyncing;
+        SyncBody sync = owner.syncBody;
+        if (sync == null || sync.IsDestroyed || sync.IsRemoved || sync.Id != id)
+            return MoveReason.StillSyncing;
+        if (sync.Version != version)
+            return MoveReason.Taken;
+        return owner.body == null ? MoveReason.Unconscious : MoveReason.Ok;
+    }
+
+    static MoveReason ApplyMove(Move move, List<(ushort id, byte version)> touched) {
+        Item item = FindServerItem(move.item, move.itemVer, out MoveReason itemReason);
+        if (item == null)
+            return itemReason == MoveReason.StillSyncing ? MoveReason.Taken : itemReason;
+        if (move.kind == MoveKind.Bag) {
+            MoveReason reason = ResolveBag(move.destNet, move.destVer, out Container container);
+            if (reason == MoveReason.StillSyncing)
+                return MoveReason.Missing;
+            if (reason != MoveReason.Ok)
+                return reason;
+            // Earlier moves in this gesture may have filled or moved the destination.
+            reason = ItemSync.Container_ForceLoadItemForMove(item, container);
+            if (reason == MoveReason.Ok)
+                Note(item, touched);
+            return reason;
+        }
         if (move.kind == MoveKind.World) {
+            BagSleep.Wake(item);
             ItemSync.SafeUnloadItem(item);
             HeldSeat.Release(item);
             Note(item, touched);
-            return;
+            return MoveReason.Ok;
         }
-        if (move.kind == MoveKind.Bag) {
-            if (!NetObjectRegistry.TryGetSyncInfo(move.destNet, out SyncInfo box) || box == null || box.go == null)
-                return;
-            Container cont = box.container;
-            if (cont == null)
-                box.go.TryGetComponent(out cont);
-            if (cont == null)
-                return;
-            ItemSync.SafeUnloadItem(item);
-            ItemSync.Container_ForceLoadItem(item, cont);
-            Note(item, touched);
-            return;
-        }
-        if (!NetBody.TryGetNetBodyFromId(move.destNet, out NetBody owner) || owner.body == null)
-            return;
+        MoveReason bodyReason = ResolveBody(move.destNet, move.destVer, out NetBody owner);
+        if (bodyReason != MoveReason.Ok)
+            return bodyReason == MoveReason.StillSyncing ? MoveReason.Taken : bodyReason;
+        BagSleep.Wake(item);
         if (move.kind == MoveKind.Worn) {
-            ItemSync.SafeUnloadItem(item);
-            ItemSync.Body_ForceWearWearable(owner.body, item);
+            if (!ItemSync.Body_ForceWearWearable(owner.body, item))
+                return MoveReason.BadSlot;
             Note(item, touched);
-            return;
+            return MoveReason.Ok;
         }
         Item occupant = owner.body.GetItem(move.destSlot);
         if (occupant != null && occupant != item) {
@@ -598,22 +653,23 @@ public static class MoveCommit {
         if (!owner.body.HoldingItem(item))
             HeldSeat.Seat(owner.body, item, move.destSlot);
         Note(item, touched);
+        return MoveReason.Ok;
     }
 
-    static void Note(Item item, List<ushort> touched) {
+    static void Note(Item item, List<(ushort id, byte version)> touched) {
         if (item == null || !ItemSync.TryGetSyncInfo(item, out SyncInfo si) || si == null)
             return;
-        ushort id = si.syncId;
-        if (id == 0 || touched.Contains(id))
+        var key = (id: (ushort)si.syncId, version: si.Version);
+        if (key.id == 0 || touched.Contains(key))
             return;
-        touched.Add(id);
+        touched.Add(key);
     }
 
     static bool Landed(List<Move> moves, List<Row> rows) {
         for (int i = 0; i < moves.Count; i++) {
             bool found = false;
             for (int j = 0; j < rows.Count; j++) {
-                if (rows[j].item != moves[i].item)
+                if (rows[j].item != moves[i].item || rows[j].itemVer != moves[i].itemVer)
                     continue;
                 found = true;
                 if (!Matches(moves[i], rows[j]))
@@ -626,6 +682,8 @@ public static class MoveCommit {
     }
 
     static bool Matches(Move move, Row row) {
+        if (move.itemVer != row.itemVer || move.destVer != row.destVer)
+            return false;
         if (move.kind == MoveKind.World)
             return row.data == 0;
         if (move.kind == MoveKind.Bag)
@@ -638,7 +696,7 @@ public static class MoveCommit {
     static Receipt Refuse(uint session, uint attempt, MoveReason reason, List<Move> moves) {
         var rows = new List<Row>(moves.Count);
         for (int i = 0; i < moves.Count; i++)
-            rows.Add(Current(moves[i].item));
+            rows.Add(Current(moves[i].item, moves[i].itemVer));
 
         if (log.verbose) Plugin.log.LogInfo("[move] " + reason + " attempt " + attempt);
         return new Receipt {
@@ -650,10 +708,10 @@ public static class MoveCommit {
         };
     }
 
-    static Row Current(ushort id) {
-        var row = new Row { item = id, data = UnresolvedRow };
-        Item item = FindServerItem(id, out bool gone);
-        if (gone) row.data = GoneRow;
+    static Row Current(ushort id, byte version) {
+        var row = new Row { item = id, itemVer = version, data = UnresolvedRow };
+        Item item = FindServerItem(id, version, out MoveReason reason);
+        if (reason == MoveReason.Missing) row.data = GoneRow;
         if (item == null) return row;
         if (NetObjectRegistry.IsSaveStateItem(item.gameObject)) {
             row.data = ItemSync.OfflineStored;
@@ -663,21 +721,27 @@ public static class MoveCommit {
         if (ici.containerExtraData1 == 0 && item.transform.parent != null) return row;
         row.data = ici.containerExtraData1;
         row.net = ici.knetid;
+        row.destVer = row.net == 0 ? (byte)0 : ici.containerVer;
         return row;
     }
 
-    static Item FindServerItem(ushort id, out bool gone) {
-        gone = false;
+    static Item FindServerItem(ushort id, byte version, out MoveReason reason) {
+        reason = MoveReason.StillSyncing;
         SyncInfo si;
         if (!NetObjectRegistry.TryGetSyncInfo(id, out si) || si == null) {
             if (!NetObjectRegistry.TryGetSyncInfoLive(id, out si)) return null;
         }
+        if (si.Version != version)
+            return null;
         if (si.IsDestroyed || si.HasLostObject) {
-            gone = true;
+            reason = MoveReason.Missing;
             return null;
         }
         Item item = si.ResolveServerItem();
-        gone = item == null && si.go != null;
+        if (item != null)
+            reason = MoveReason.Ok;
+        else if (si.go != null)
+            reason = MoveReason.Missing;
         return item;
     }
 
@@ -686,8 +750,12 @@ public static class MoveCommit {
             return;
         if (receipt.reason == MoveReason.StillSyncing)
             return;
-        if (Attempts.TryGetValue(receipt.attempt, out Attempt attempt))
+        if (Attempts.TryGetValue(receipt.attempt, out Attempt attempt)) {
             Release(attempt);
+            string alert = ContainerAlert(receipt.reason);
+            if (!receipt.accepted && alert != null && PlayerCamera.main != null)
+                Util.DoAlert(alert);
+        }
         if (receipt.rows == null)
             return;
         _applying = true;
@@ -697,11 +765,12 @@ public static class MoveCommit {
                 if (!Fresh(row.item, receipt.attempt) || row.data == UnresolvedRow || row.data == ItemSync.OfflineStored)
                     continue;
                 if (row.data == GoneRow) {
-                    if (NetObjectRegistry.TryGetSyncInfo(row.item, out SyncInfo si)) si?.RetireClientItemReplica();
+                    if (NetObjectRegistry.TryGetSyncInfo(row.item, out SyncInfo si) && si != null && si.Version == row.itemVer) {
+                        Latches.Remove(row.item);
+                        si.RetireClientItemReplica();
+                    }
                     continue;
                 }
-                // hold this parent. a container byte from before the reply must not move it back.
-                NoteLatch(row);
                 ApplyRow(row);
             }
         } finally {
@@ -709,90 +778,98 @@ public static class MoveCommit {
         }
     }
 
+    internal static string ContainerAlert(MoveReason reason) => reason switch {
+        MoveReason.NonEmptyContainer => Locale.GetOther("alertcontainerstacking"),
+        MoveReason.NestedContainer => Locale.GetOther("alertcontainerstackingalt"),
+        MoveReason.ContainerLimits => "This item exceeds the container's limits or is not allowed in it.",
+        MoveReason.ContainerCycle => "A container cannot go inside itself or one of its contents.",
+        MoveReason.ContainerOutOfRange => "The container is too far away.",
+        MoveReason.BrokenBag => "This container is unavailable.",
+        _ => null,
+    };
+
     static void NoteLatch(Row row) {
         Latches[row.item] = new Latch {
-            data = row.data,
-            net = row.net,
+            row = row,
             until = Time.realtimeSinceStartup + 2f,
         };
     }
 
-    // true while the stored byte is still an older place. a match, or the wait running out, lets it through.
-    internal static bool StaleContainer(SyncInfo si) {
-        if (si == null)
-            return false;
-        ushort id = si.syncId;
+    static bool TryGetLatch(ushort id, byte itemVer, out Row row) {
+        row = default;
         if (id == 0 || !Latches.TryGetValue(id, out Latch latch))
             return false;
-        if (si.container_data1.Value == latch.data && si.container_netId.Value.id == latch.net) {
+        if (latch.row.itemVer != itemVer || Time.realtimeSinceStartup >= latch.until ||
+            !ResolveRowTarget(latch.row, out _, out _)) {
             Latches.Remove(id);
             return false;
         }
-        if (Time.realtimeSinceStartup >= latch.until) {
-            Latches.Remove(id);
-            return false;
-        }
+        row = latch.row;
         return true;
     }
 
-    static bool Latched(Move move) {
-        if (!Latches.TryGetValue(move.item, out Latch latch))
+    // true while the stored byte is still an older place. a match, or the wait running out, lets it through.
+    internal static bool StaleContainer(SyncInfo si) {
+        if (si == null || !TryGetLatch(si.syncId, si.Version, out Row row))
             return false;
-        if (Time.realtimeSinceStartup >= latch.until)
-            return false;
-        return SamePlace(move, latch.data, latch.net);
+        if (si.container_data1.Value != row.data || si.container_netId.Value.id != row.net || si.container_ver.Value != row.destVer)
+            return true;
+        Latches.Remove(row.item);
+        return false;
     }
 
-    static bool SamePlace(Move move, byte data, ushort net) {
-        if (move.kind == MoveKind.World)
-            return data == 0;
-        if (move.kind == MoveKind.Bag)
-            return data == 1 && net == move.destNet;
-        if (move.kind == MoveKind.Worn)
-            return data == 100 && net == move.destNet;
-        return data == (byte)(200 + move.destSlot) && net == move.destNet;
+    static bool Latched(Move move) {
+        return TryGetLatch(move.item, move.itemVer, out Row row) && Matches(move, row);
+    }
+
+    static bool ResolveRowTarget(Row row, out Container container, out NetBody owner) {
+        container = null;
+        owner = null;
+        if (row.data == 0)
+            return row.net == 0 && row.destVer == 0;
+        if (row.data == 1)
+            return ResolveBag(row.net, row.destVer, out container) == MoveReason.Ok;
+        return (row.data == 100 || row.data >= 200) && ResolveBody(row.net, row.destVer, out owner) == MoveReason.Ok;
     }
 
     static void ApplyRow(Row row) {
-		if (!ItemSync.TryGetItem(row.item, out _, out Item item) || item == null)
+        if (!ItemSync.TryGetItem(row.item, out SyncInfo si, out Item item) || si.Version != row.itemVer)
             return;
+        if (!ResolveRowTarget(row, out Container container, out NetBody owner)) {
+            Latches.Remove(row.item);
+            return;
+        }
+        // A container byte from before the reply must not move the item back.
         BagSleep.Wake(item);
         ItemSync.ItemsContainerInfo ici = ItemSync.ItemGetContainerInfo(item);
-        if (ici.containerExtraData1 == row.data && ici.knetid.id == row.net)
-        {
+        if (ici.containerExtraData1 == row.data && ici.knetid.id == row.net && ici.containerVer == row.destVer) {
             if (row.data == 0)
                 HeldSeat.Release(item);
             return;
         }
         if (row.data == 0) {
+            NoteLatch(row);
             ItemSync.SafeUnloadItem(item);
             HeldSeat.Release(item);
             return;
         }
         if (row.data == 1) {
-            if (!NetObjectRegistry.TryGetSyncInfo(row.net, out SyncInfo box) || box == null || box.ItemUnavailable || box.go == null)
-                return;
-            Container cont = box.container;
-            if (cont == null)
-                box.go.TryGetComponent(out cont);
-            if (cont == null || ItemSync.BrokenBag(box, cont))
-                return;
+            NoteLatch(row);
             ItemSync.SafeUnloadItem(item);
-            ItemSync.Container_ForceLoadItem(item, cont);
+            ItemSync.Container_ForceLoadItem(item, container);
             return;
         }
-        if (!NetBody.TryGetNetBodyFromId(row.net, out NetBody owner) || owner.body == null)
-            return;
         if (row.data == 100) {
-            ItemSync.SafeUnloadItem(item);
-            ItemSync.Body_ForceWearWearable(owner.body, item);
+            // Body_ForceWearWearable unloads and validates before changing the parent.
+            if (owner.body == null || !ItemSync.Body_ForceWearWearable(owner.body, item))
+                return;
+            NoteLatch(row);
             return;
         }
-        if (row.data < 200)
-            return;
         int slot = row.data - 200;
-        if (owner.body.slots == null || slot < 0 || slot >= owner.body.slots.Length)
+        if (owner.body.slots == null || slot < 0 || slot >= owner.body.slots.Length || owner.body.slots[slot] == null)
             return;
+        NoteLatch(row);
         Item occupant = owner.body.GetItem(slot);
         if (occupant != null && occupant != item)
             owner.body.DropItem(slot);
@@ -847,22 +924,30 @@ public static class MoveCommit {
             writer.Put(row.item);
             writer.Put(row.data);
             writer.Put(row.net);
+            writer.Put(row.itemVer);
+            writer.Put(row.destVer);
         }
     }
 
     static Receipt ReadReceipt(NetDataReader reader) {
+        if (reader.AvailableBytes < 2 * sizeof(uint) + 3 * sizeof(byte))
+            return null;
         var receipt = new Receipt();
         receipt.session = reader.GetUInt();
         receipt.attempt = reader.GetUInt();
         receipt.accepted = reader.GetByte() != 0;
         receipt.reason = (MoveReason)reader.GetByte();
         int count = reader.GetByte();
+        if (reader.AvailableBytes != count * RowWireBytes)
+            return null;
         receipt.rows = new List<Row>(count);
-        for (int i = 0; i < count && !reader.EndOfData; i++) {
+        for (int i = 0; i < count; i++) {
             receipt.rows.Add(new Row {
                 item = reader.GetUShort(),
                 data = reader.GetByte(),
                 net = reader.GetUShort(),
+                itemVer = reader.GetByte(),
+                destVer = reader.GetByte(),
             });
         }
         return receipt;

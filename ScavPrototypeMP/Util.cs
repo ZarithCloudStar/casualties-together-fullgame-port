@@ -748,6 +748,26 @@ public static class Util_BodyExtensions {
 
 }
 
+[HarmonyPatch(typeof(Limb), nameof(Limb.Reattach))]
+static class Limb_Reattach_MultiplayerPatch {
+    static void Prefix(Limb __instance, out Limb[] __state) {
+        __state = null;
+        if (Net.IsRunning && __instance.dismembered && __instance.body != null &&
+            __instance.body.TryGetNetBody(out var owner) && owner.IsPlayer) {
+            __state = Array.FindAll(__instance.body.limbs, limb => limb != null && limb.dismembered);
+        }
+    }
+
+    static void Postfix(Limb[] __state) {
+        if (__state == null) {
+            return;
+        }
+        foreach (var limb in __state) {
+            Util.RestoreDetachedLimb(limb);
+        }
+    }
+}
+
 public static class Util {
 public static string UnitsDistance(float meters) {
 #if FULLGAME
@@ -1546,20 +1566,40 @@ public static string UnitsDistance(float meters) {
 
 
             foreach (Limb limb in body.limbs) {
-
-                // because this shit gets reset for some reason 
-                var ca = limb.GetComponent<Collider2D>();
-                foreach (var other_npc in NetBody.all_instances) {
-                    var other_chara = other_npc.transform.parent;
-                    var b = other_chara.GetComponentsInChildren<Collider2D>(true);
-                    foreach (var cb in b) {
-                        Physics2D.IgnoreCollision(ca, cb, true);
-                    }
-                }
+                RestoreDetachedLimb(limb, playersOnly: false);
             }
 
             body.shock = 0;
             body.transform.position = ogbodypos;
+        }
+    }
+
+
+    internal static void RestoreDetachedLimb(Limb limb, bool playersOnly = true) {
+        if (!Net.IsRunning || limb == null || limb.dismembered || limb.body == null ||
+            !limb.TryGetComponent(out Collider2D collider) || !collider.isActiveAndEnabled) {
+            return;
+        }
+
+        Body owner = limb.body;
+        // Reactivating a collider clears its per-collider ignores.
+        // FallCatch arming uses overlap checks and does not enable contacts.
+        foreach (var other in NetBody.all_instances) {
+            if (other == null || other.body == null ||
+                (playersOnly && (!other.IsPlayer || other.body == owner)) ||
+                PlayerCrush.UsesContacts(owner, other.body)) {
+                continue;
+            }
+
+            Transform character = other.transform.parent;
+            if (character == null) {
+                continue;
+            }
+            foreach (var target in character.GetComponentsInChildren<Collider2D>()) {
+                if (target != collider && target.enabled) {
+                    Physics2D.IgnoreCollision(collider, target, true);
+                }
+            }
         }
     }
 

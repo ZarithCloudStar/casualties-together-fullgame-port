@@ -76,6 +76,12 @@ public static class CustomItemBehaviour_Update_MultiplayerPatch {
         if (Multiplayer.IsNetworkActiveAndIsWorldGenerated()) {
             var item = __instance.GetComponent<Item>();
 
+#if FULLGAME
+            if (CryoCore.IsSpent(item)) {
+                CryoCore.Tick(item);
+                return false;
+            }
+#endif
             last_zoomtime = PlayerCamera.main.zoomTime;
 
             if (item.id == "jetpack") { // jetpack uses keybind shit bruuh i dont wana
@@ -1570,8 +1576,6 @@ static class Body_ThrowItem_MultiplayerPatch{
                         ItemSync.Client_last_inventory_state[i] = null;
                     }
 
-                    __state.SetIgnoreTimeForRoundTrip(1);
-
                     var writer = Net.CreateWriter(NetmsgId.SERVER_ThrowItem);
                     writer.Put(__state.syncId);
                     writer.Put(force);
@@ -1584,13 +1588,21 @@ static class Body_ThrowItem_MultiplayerPatch{
             }
         }
     }
-    static void Postfix() {
+    static void Postfix(Body __instance, SyncInfo __state) {
         MoveCommit.EndThrow();
         Item thrown = _thrown;
         _thrown = null;
         // still in the hand means the throw did not let go. a loose one keeps the chunk it flies into.
-        if (thrown != null && thrown.transform.parent == null)
+        if (thrown != null && thrown.transform.parent == null) {
             SimKeep.Arm(thrown.gameObject);
+            if (__state != null && __state.item == thrown) {
+                // The local host's loopback receiver runs before the native throw.
+                if (Net.IsServer)
+                    ThrowOpening.Begin(__state, __instance, Net.SERVER_CLIENTID);
+                else if (Net.IsClient)
+                    __state.IgnoreHeldStateForThrow();
+            }
+        }
     }
 }
 
@@ -2091,6 +2103,16 @@ internal class ItemSync : CasualtiesTogetherSingleton {
 		BagSleep.Refresh(container);
         if (left != container)
             BagSleep.Refresh(left);
+    }
+
+    internal static MoveReason Container_ForceLoadItemForMove(Item item, Container container) {
+        MoveReason reason = LoadWouldTake(container, item);
+        if (reason != MoveReason.Ok || item.transform.parent == container.transform)
+            return reason;
+        BagSleep.Wake(item);
+        SafeUnloadItem(item);
+        Container_ForceLoadItem(item, container);
+        return MoveReason.Ok;
     }
 
     public static bool ConfirmItemOffer(NetBody giver, NetBody taker, Item item) {
@@ -2682,33 +2704,23 @@ public static void BetterUseItem( Body body, Item item) {
     }
 
     // stock LoadItem refuses with no alert. check the same gates before an unload.
-    internal static bool LoadWouldTake(Container dest, Item item, out string why) {
-        why = "missing";
-        if (dest == null || item == null)
-            return false;
-        if (item.TryGetComponent(out Container nested) && nested.GetHoldingWeight() > 0f) {
-            why = "stacking";
-            return false;
-        }
-        Item bagItem = dest.GetComponent<Item>();
-        if (bagItem != null && bagItem.TryGetParentContainer(out _)) {
-            why = "bag in a bag";
-            return false;
-        }
-        if (bagItem == item) {
-            why = "itself";
-            return false;
-        }
-        if (!dest.CanHoldItem(item)) {
-            why = "weight";
-            return false;
-        }
-        if (Vector2.Distance(item.transform.position, dest.transform.position) >= 10f) {
-            why = "distance";
-            return false;
-        }
-        why = null;
-        return true;
+    internal static MoveReason LoadWouldTake(Container dest, Item item) {
+        if (dest == null || item == null || item.Stats == null)
+            return MoveReason.Missing;
+        if (dest.transform == item.transform || dest.transform.IsChildOf(item.transform))
+            return MoveReason.ContainerCycle;
+        if (item.TryGetComponent(out Container nested) && nested.GetHoldingWeight() > 0f)
+            return MoveReason.NonEmptyContainer;
+        Item bagItem = dest.GetComponentInParent<Item>(true);
+        if ((bagItem != null && bagItem.TryGetParentContainer(out _)) ||
+            (dest.transform.parent != null && dest.transform.parent.TryGetComponent(out Container _)))
+            return MoveReason.NestedContainer;
+        if (item.transform.parent == dest.transform)
+            return MoveReason.Ok;
+        if (!dest.CanHoldItem(item))
+            return MoveReason.ContainerLimits;
+        return Vector2.Distance(item.transform.position, dest.transform.position) < 10f
+            ? MoveReason.Ok : MoveReason.ContainerOutOfRange;
     }
 
     // its more like Check if can take and manipulate the file, without violating any rules
@@ -3028,8 +3040,11 @@ public static void BetterUseItem( Body body, Item item) {
                         if (ici.container_si == contsi)
                             return;
                         // unload only after the bag will take it. a refusal used to leave the item in neither place.
-                        if (!LoadWouldTake(contsi.container, item, out var why)) {
-                            if (verbose) Plugin.log.LogInfo($"SERVER received ItemChangeContainer  {plr}  hascontainer FAILED  ids: {si} -> {contsi}  {why}");
+                        MoveReason reason = LoadWouldTake(contsi.container, item);
+                        if (reason != MoveReason.Ok) {
+                            if (verbose) Plugin.log.LogInfo($"SERVER received ItemChangeContainer  {plr}  hascontainer FAILED  ids: {si} -> {contsi}  {reason}");
+                            string alert = MoveCommit.ContainerAlert(reason);
+                            if (alert != null) plr.Server_DoAlertSingle(alert);
                             return;
                         }
                         bool inBag = ici.container != null && ici.inv_slot == null && !ici.is_wearing;
@@ -3089,8 +3104,10 @@ public static void BetterUseItem( Body body, Item item) {
 
                     // in the hand is enough. a blank container note is byte 0, which also means not ready,
                     // and that used to skip the drop while the thrower already let go locally.
-                    if (!person_is_host)
+                    if (!person_is_host) {
                         body.ThrowItem(force);
+                        ThrowOpening.Begin(isi, body, clientId);
+                    }
 
                     
                     if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(body.transform.position, $"S: ThrowItem {clientId} {isi} {force} ");

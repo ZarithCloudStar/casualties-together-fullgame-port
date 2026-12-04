@@ -886,9 +886,14 @@ public class SyncInfo : PredictableEntityLogic {
     bool poseReset;
     bool poseSeen;
     byte posePrevData;
+    internal ThrowOpening throwOpening;
 
     void NotePositionSync() {
         lastPositionUpdateTime = Time.realtimeSinceStartupAsDouble;
+        NotePoseSync();
+    }
+
+    void NotePoseSync() {
         poseFresh = true;
         poseHold = false;
     }
@@ -1279,7 +1284,7 @@ public class SyncInfo : PredictableEntityLogic {
         base.RegisterRPC(ref r);
 
         r.BindOnChange(this, ref _position, (e) => { NotePositionSync(); }, BindOnChangeFlags.ExecuteOnSync);
-        r.BindOnChange(this, ref _rotation, (e) => { OnTransformUpdate(); }, BindOnChangeFlags.ExecuteOnSync);
+        r.BindOnChange(this, ref _rotation, (e) => { NotePoseSync(); }, BindOnChangeFlags.ExecuteOnSync);
         r.BindOnChange(this, ref _scale, (e) => { OnTransformUpdate(); }, BindOnChangeFlags.ExecuteOnSync);
     }
 
@@ -1404,6 +1409,7 @@ public class SyncInfo : PredictableEntityLogic {
 
         try {
             if (IsServer) {
+                ThrowOpening.Tick(this);
                 // Lifetime changes must leave the server even when a settled
                 // rigidbody/disabled tracker is no longer writing snapshots.
                 if (freshitemdrop.Value && go != null) {
@@ -1460,15 +1466,16 @@ public class SyncInfo : PredictableEntityLogic {
     }
 
     internal void StoreOffline() {
-        FixContainerInfo.Forget(item);
         container_netId.Value = default;
         container_ver.Value = 0;
         container_data1.Value = ItemSync.OfflineStored;
     }
 
     internal void WriteContainerInfo() {
-        if (Net.IsServer && container_data1.Value == ItemSync.OfflineStored && NetObjectRegistry.IsSaveStateItem(go))
+        if (Net.IsServer && NetObjectRegistry.IsSaveStateItem(go)) {
+            StoreOffline();
             return;
+        }
         // q writes the container once, after both hands land.
         // a lifted ingredient keeps its old byte. writing 0 here lands on the id after it is reused for the result.
         if (CraftCommit.Silenced(this))
@@ -1478,17 +1485,24 @@ public class SyncInfo : PredictableEntityLogic {
                 ItemSync.ParentTest("swap block write " + ItemSync.ParentTestItem(item));
             return;
         }
-        bool write = FixContainerInfo.Begin(this, out var shot);
-        if (write) {
-            var ici = ItemSync.ItemGetContainerInfo(item);
-            container_netId.Value = ici.knetid;
-            container_ver.Value = ici.knetid.id == 0 ? (byte)0 : ici.containerVer;
-            container_data1.Value = ici.containerExtraData1;
+        Item liveItem = item;
+        if (liveItem == null)
+            return;
+        if (FixContainerInfo.ParentLinkMissing(liveItem)) {
+            FixContainerInfo.ParentHolds++;
+            return;
         }
-        // a cached 0 must not win over a live hotbar slot. clients only announce, they do not own the byte.
+        var ici = ItemSync.ItemGetContainerInfo(liveItem);
+        if (ici.has_container && (ici.knetid.id == 0 ||
+            (ici.container_si != null && (ici.container_si.ItemUnavailable || ici.container_si.IsRemoved)))) {
+            FixContainerInfo.ParentHolds++;
+            return;
+        }
+        container_netId.Value = ici.knetid;
+        container_ver.Value = ici.knetid.id == 0 ? (byte)0 : ici.containerVer;
+        container_data1.Value = ici.containerExtraData1;
         if (Net.IsServer)
             HeldSeat.KeepSlot(this);
-        FixContainerInfo.End(this, shot);
     }
 
     // item, rigidbody, and building, plus the optional bits this write already reads.
@@ -1816,7 +1830,11 @@ public class SyncInfo : PredictableEntityLogic {
         return false;
     }
 
-    internal void WriteObjectIntoPacket() {
+    internal void WriteObjectIntoPacket() => WriteObjectState(null);
+
+    internal void WriteThrowOpeningPacket(Rigidbody2D body) => WriteObjectState(body);
+
+    void WriteObjectState(Rigidbody2D openingBody) {
         EnsureParts();
 #if FULLGAME
         checkpointKey.Value = go != null ? (go.GetComponent<WorldSnapshotRestored>()?.networkKey ?? 0) : 0;
@@ -1836,9 +1854,9 @@ public class SyncInfo : PredictableEntityLogic {
                 //    _rotation.Value = rb.rotation;
                 //} else 
                 {
-                    _position.Value = go.transform.position;
+                    _position.Value = openingBody != null ? openingBody.position : (Vector2)go.transform.position;
 
-                    FloatAngle newRot = go.transform.rotation.eulerAngles.z;
+                    FloatAngle newRot = openingBody != null ? openingBody.rotation : go.transform.rotation.eulerAngles.z;
                     newRot.Normalize();
                     newRot.Degrees = Mathf.Round(newRot.Degrees);
                     _rotation.Value = newRot;
@@ -2363,7 +2381,10 @@ public class SyncInfo : PredictableEntityLogic {
         // parent. Suspend physics while waiting, too; do not teleport it every
         // packet against the local physics simulation.
         if (Net.IsClient && container_data1.Value != 0 && !CarryParentReady()) {
-            if (item.rb != null) item.rb.simulated = false;
+            if (!ItemUnavailable) {
+                if (item.rb != null) item.rb.simulated = false;
+                FixInvSync.AfterApply(this);
+            }
             return;
         }
         ItemSync.ParentTestHand(item);
@@ -2389,8 +2410,14 @@ public class SyncInfo : PredictableEntityLogic {
                 // a dismembered arm is not a hold. the host drop published 0 and this copy has to let go of the machete.
                 bool deadHold = OnDismemberedLimb(go.transform.parent);
                 if (go.transform.parent != null && (!Ours(go.transform.parent) || deadHold)) {
+                    // SafeUnloadItem writes the local hand pose back to _position.
+                    // The loose byte already carries the host's first throw pose.
+                    Vector2 loosePose = _position.Value;
+                    FloatAngle looseRot = _rotation.Value;
                     var ici = ItemSync.ItemGetContainerInfo(item);
                     ItemSync.SafeUnloadItem(ici);
+                    _position.Value = loosePose;
+                    _rotation.Value = looseRot;
                 }
                 // dropitem can leave it in their slot. sim stays off and the overlap never sees it, so ctrl and a hover miss a visible item.
                 // a loose copy with the quiet already gone is the same: the rigidbody is still asleep.
@@ -2576,6 +2603,9 @@ public class SyncInfo : PredictableEntityLogic {
         // a client keeps that 0 for the use round trip. once the window ends, the host condition is applied.
         bool predictedZero = (item.Stats != null) && item.Stats.destroyAtZeroCondition && (item.condition <= 0f) && (cond > item.condition);
         bool keepZero = predictedZero && (Net.IsServer || IsIgnored());
+#if FULLGAME
+        keepZero |= predictedZero && CryoCore.IsSpent(item);
+#endif
         if (!keepZero && !CraftCommit.BlockCondition(syncId, cond)) {
             if (predictedZero && log.verbose) {
                 log.l($"[spent] sync={syncId} id={item.id} local={item.condition:0.###} host={cond:0.###}");
@@ -2724,7 +2754,8 @@ public class SyncInfo : PredictableEntityLogic {
 
     // returns true if item should be put in the new container
     bool CheckIfContainerIsWrong(ItemSync.ItemsContainerInfo ici) { // called only when container should be a container and NOT an inventory
-        if (ici.containerExtraData1 != container_data1.Value || ici.knetid != container_netId.Value) {
+        if (ici.containerExtraData1 != container_data1.Value || ici.knetid != container_netId.Value ||
+            ici.containerVer != container_ver.Value) {
             ItemSync.SafeUnloadItem(ici);
             return true;
         } else {
@@ -2935,7 +2966,22 @@ public class SyncInfo : PredictableEntityLogic {
             lastUpdateTick = newTick;
         }
     }
+    double predictedThrowUntil;
+
+    internal void IgnoreHeldStateForThrow() {
+        // Enough for the throw request round trip, not long enough to hide a repickup.
+        float wait = Mathf.Clamp(0.45f + ClientMain.RTT_IN_SECONDS_with_margin, 0.45f, 1.0f);
+        predictedThrowUntil = Time.realtimeSinceStartupAsDouble + wait;
+    }
+
     public bool IsIgnored() {
+        if (predictedThrowUntil > 0.0) {
+            // A stale held state can reseat the local throw. Loose samples use the regular receiver.
+            if (container_data1.Value != 0 && Time.realtimeSinceStartupAsDouble < predictedThrowUntil)
+                return true;
+            predictedThrowUntil = 0.0;
+        }
+
         if (pendingAcks > 0) {
             if (Time.realtimeSinceStartupAsDouble < pendingAckDeadline) {
                 return true;

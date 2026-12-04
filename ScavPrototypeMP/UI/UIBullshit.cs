@@ -1913,9 +1913,7 @@ GetNextRect()
 )) {
 
 Body targetbody = interaction_menu_target_body.body;
-if (
-!MedicalSync.IsRefusingHelp(targetbody)// || dragitem.Stats.ignoreDepression // maybe nah?
-) {
+if (!MedicalSync.IsRefusingHelp(targetbody) || dragitem.Stats.ignoreDepression) {
 if (ItemSync.TryGetSyncInfo(dragitem, out SyncInfo si)) {
 si.SetIgnoreTimeForRoundTrip();
 

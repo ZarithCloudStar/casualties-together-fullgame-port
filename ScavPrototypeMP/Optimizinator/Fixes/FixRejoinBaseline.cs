@@ -77,10 +77,12 @@ internal static class FixRejoinBaseline
 
 	// republish container bytes, then send the full baseline once gear has real parent ids.
 	// a few seconds of waiting is fine. after that the baseline goes out anyway so enemies are not stuck,
-	// and GearWatch keeps rewriting bytes until the bags and slots are nameable.
+	// and GearWatch checks for missing generations until the bags and slots are nameable.
 	// les calls this at the start of the server tick, before the send.
 	internal static void BeforeTick()
 	{
+		if ((Pending.Count == 0 && GearWatch.Count == 0) || !FixInvSync.CanRefresh())
+			return;
 		float now = Time.realtimeSinceStartup;
 		if (Pending.Count > 0 && now >= _nextPass)
 		{

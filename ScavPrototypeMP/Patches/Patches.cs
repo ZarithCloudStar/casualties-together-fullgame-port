@@ -659,6 +659,56 @@ static class Body_HandleGroundedState_ClearStaleHazard {
 }
 #endif
 
+[HarmonyPatch(typeof(Body), "HandleGroundedState")]
+static class Body_HandleGroundedState_ClientRemote {
+    static bool Prefix(Body __instance) {
+        Body body = __instance;
+        if (!Net.IsRunning || Net.IsServer || body == null || !body.alive || Util.IsBodyLocal(body)
+            || !body.TryGetNetBody(out var nb) || !nb.IsPlayer)
+            return true;
+
+        BoxCollider2D col = body.col;
+        if (col == null)
+            return true;
+
+        Vector2 origin = (Vector2)body.transform.position + col.offset;
+        float distance = body.standing ? col.edgeRadius + 0.2f : 3.5f;
+        Vector2 size = body.standing ? col.size : new Vector2(col.size.x, 0.25f);
+        int mask = LayerMask.GetMask("Ground");
+        RaycastHit2D floor = Physics2D.BoxCast(origin, size, 0f, Vector2.down, distance, mask);
+        bool hit = floor.collider != null;
+
+        if (body.charType == 2 && body.bodyAffect != null && body.bodyAffect.wasWater) {
+            body.curSleep = Body.SleepQuality.Good;
+        } else if (hit && Util.IsWorldGenerated()) {
+            WorldGeneration world = WorldGeneration.world;
+            Vector2 below = floor.point + Vector2.down * 0.5f;
+            ushort leftBlock = world.GetBlock(below + Vector2.left * 0.5f);
+            ushort rightBlock = world.GetBlock(below + Vector2.right * 0.5f);
+            ushort block = Math.Max(leftBlock, rightBlock);
+            var quality = block == 0 ? Body.SleepQuality.Okay : world.GetBlockInfo(block).sleep;
+            body.curSleep = body.usingSleepingBag ? Body.BumpUpSleepQuality(quality) : quality;
+        }
+
+        if (hit && !body.grounded && body.bodyAnimator != null)
+            body.bodyAnimator.Play("Grounded");
+        body.grounded = hit;
+        if (body.moveDir.x != 0f) {
+            float sideDistance = col.edgeRadius + 0.1f;
+            RaycastHit2D right = Physics2D.BoxCast(origin, col.size, 0f, Vector2.right, sideDistance, mask);
+            RaycastHit2D left = Physics2D.BoxCast(origin, col.size, 0f, Vector2.left, sideDistance, mask);
+            body.slidingRight = body.moveDir.x > 0f && right.collider != null;
+            body.slidingLeft = body.moveDir.x < 0f && left.collider != null;
+        } else {
+            body.slidingRight = false;
+            body.slidingLeft = false;
+        }
+
+        // The host handles ground effects for remote players.
+        return false;
+    }
+}
+
 [HarmonyPatch(typeof(Body), nameof(Body.Update))]
 public static class Body_Update_MultiplayerPatch {
 static bool Prefix(Body __instance, out bool __state) {

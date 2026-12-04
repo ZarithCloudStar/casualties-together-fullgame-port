@@ -268,6 +268,8 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
         bool loose = transform.parent == null;
         bool released = loose && !_wasLoose;
         _wasLoose = loose;
+        if (ThrowOpening.OwnsSampling(syncInfo))
+            return;
         if (released || LooseAwake()) {
             visualUpdateTimer = 0;
             MarkFrameSample();
@@ -307,7 +309,7 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
             if (tracker == null) continue;
             tracker._frameSample = false;
             var info = tracker.syncInfo;
-            if (info == null || info.go == null) continue;
+            if (info == null || info.go == null || ThrowOpening.OwnsSampling(info)) continue;
             try {
                 info.WriteObjectIntoPacket();
             } catch (Exception e) {

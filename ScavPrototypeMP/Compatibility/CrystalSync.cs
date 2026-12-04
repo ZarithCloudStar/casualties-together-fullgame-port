@@ -224,8 +224,7 @@ internal sealed class CrystalSync : MonoBehaviour {
         try {
             foreach (var e in c.effects.ToArray()) {
                 var before = Fields.Select(f => Read(e, f)).ToArray();
-                // World/turret hits may consume an EMP or start an unstable
-                // crystal, but must not silently target a nearby/camera body.
+                // An ownerless BuildingHit can activate these effects without a body target.
                 if (body == null && attack != null && (e is CrystalEMP || e is CrystalUnstable)) {
                     if (e is CrystalEMP emp && !emp.activated) {
                         emp.activated = true; emp.crystal.SetColor(Color.white);
@@ -260,7 +259,7 @@ internal sealed class CrystalSync : MonoBehaviour {
             if (NetObjectRegistry.TryGetSyncInfo(c, out var si)) si.WriteObjectIntoPacket();
             Get(c).SendState();
         } finally {
-            // A following bullet/prop cannot inherit the previous contact.
+            // Clear the scoped attacker and contact before the next dispatch.
             bgo.body = previousTrigger != null ? previous : null; TriggerBody = previousTrigger;
             data["CrystalBuildingHitAttacker"] = null;
             data["CrystalBuildingHitAtk"] = null;
@@ -599,19 +598,6 @@ internal static class CrystalSync_MeleeScopePatch {
 internal static class CrystalSync_MeleeHitPatch {
     static void Postfix(Body attacker, AttackInfo atk, BuildingEntity be) {
         if (Net.IsServer && be != null && be.TryGetComponent<CrystalBehaviour>(out var c)) CrystalSync.Hit(c, attacker, atk);
-    }
-}
-[HarmonyPatch(typeof(TurretScript_Shoot_MultiplayerPatch), nameof(TurretScript_Shoot_MultiplayerPatch.Stolen_ShootApplyDamageBuilding))]
-internal static class CrystalSync_GunHitPatch {
-    static void Postfix(BuildingEntity b, TrackerGunScript gst) {
-        if (Net.IsServer && b != null && b.TryGetComponent<CrystalBehaviour>(out var c)) CrystalSync.Hit(c, gst.pbody?.body, new AttackInfo { unarmed = false });
-    }
-}
-[HarmonyPatch(typeof(TurretScript_Shoot_MultiplayerPatch), nameof(TurretScript_Shoot_MultiplayerPatch.Shoot_DidHitABuilding))]
-internal static class CrystalSync_WorldShotPatch {
-    static void Postfix(BuildingEntity building, bool __result) {
-        if (Net.IsServer && !__result && building != null && building.TryGetComponent<CrystalBehaviour>(out var c))
-            CrystalSync.Hit(c, TurretScript_Shoot_MultiplayerPatch.LastActiveShooter?.body, new AttackInfo { unarmed = false });
     }
 }
 #endif

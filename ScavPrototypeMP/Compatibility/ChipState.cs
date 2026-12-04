@@ -167,11 +167,15 @@ internal static class ChipState {
     // individual-chip rule is active it has no meaning, so hide it for the room;
     // single-player and uniform mode keep it visible.
     internal static void ApplyVanillaRunSettingVisibility() {
-        // Single-player owns the vanilla "unchipped" checkbox; never touch it.
-        if (!Util.GameIsFull() || !Net.IsRunning) return;
+        if (!Util.GameIsFull()) return;
         var prs = PreRunScript.instance;
         if (prs == null || prs.runSettingObjects == null) return;
-        bool hide = IndividualChipChoiceAllowed;
+        // Single-player always shows the vanilla "unchipped" checkbox. In a
+        // room the per-player chip choice replaces it only while the host rule
+        // is on. Restore explicitly instead of an early return: the same
+        // screen can be reused after leaving a room, and an early return left
+        // the row hidden in single-player.
+        bool hide = Net.IsRunning && Multiplayer.rules.UnchippedIsIndividual;
         foreach (var display in prs.runSettingObjects) {
             if (display == null || display.associated == null) continue;
             if (display.associated.name != "unchipped") continue;

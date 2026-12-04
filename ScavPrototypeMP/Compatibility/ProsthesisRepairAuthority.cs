@@ -10,13 +10,34 @@ using System.Reflection.Emit;
 namespace Together;
 
 internal static class ProsthesisRepairAuthority {
+    // Vanilla useLimbAction mappings (Item.cs). The host must not depend on having
+    // used a material itself before it can validate a guest's repair request.
+    static readonly Dictionary<string, (int count, string type)> FixedMaterials = new() {
+        ["scrapmetal"] = (16, "steelprosthesis"),
+        ["scrapcube"] = (16, "steelprosthesis"),
+        ["scrappanel"] = (2, "steelprosthesis"),
+        ["scraptube"] = (6, "steelprosthesis"),
+        ["woodscraps"] = (10, "peglimb"),
+        ["woodcube"] = (10, "peglimb"),
+        ["woodpanel"] = (1, "peglimb"),
+        ["stick"] = (4, "peglimb"),
+        ["titaniumslab"] = (50, "peo"),
+        ["titaniumsheet"] = (10, "peo"),
+        ["titaniumrod"] = (25, "peo"),
+    };
     // Learned from native TryProsthesisRepair, on the authority, while the
     // validated ApplyWoundItem request executes. Never supplied by a client.
     internal static readonly Dictionary<string, (int count, string type)> Materials = new();
+    static bool TryMaterial(Item item, out (int count, string type) material) {
+        material = default;
+        if (item == null || string.IsNullOrEmpty(item.id)) return false;
+        if (FixedMaterials.TryGetValue(item.id, out material)) return true;
+        return Materials.TryGetValue(item.id, out material) && material.count > 0;
+    }
     internal static bool CanRepair(ScavPlayer healer, Limb limb, Item item, out int count) {
         count = 0;
         if (healer?.body == null || limb == null || item == null ||
-            !Materials.TryGetValue(item.id, out var material) || material.count <= 0 ||
+            !TryMaterial(item, out var material) || material.count <= 0 ||
             !limb.prostheticInfo.hasProsthetic || limb.prostheticInfo.itemId != material.type ||
             limb.prostheticInfo.maxHoles <= 0 || limb.dismembered || limb.dislocated ||
             item.condition <= 0f || !healer.body.conscious ||

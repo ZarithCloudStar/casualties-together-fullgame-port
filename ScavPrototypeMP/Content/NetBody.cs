@@ -372,6 +372,11 @@ return unexpired[0];
 return null;
 }
 public void OnDamageEvent(BodyDamageEvent dmg) {
+#if FULLGAME
+if (Net.IsServer && dmg.type == BodyDamageEvent.DamageEventType.Revive) {
+harvestedVitalParts = 0;
+}
+#endif
 DamageHistory.Enqueue(dmg);
 #if !RELEASE
 log.l($"DAMAGE LOG: EVENT: {dmg}");
@@ -981,6 +986,10 @@ sb.Destroy();
 
 
 public byte butchering_dropmeat_skip_counter = 0;
+#if FULLGAME
+// Server-only corpse loot state, indexed by Body.LimbNum.
+internal byte harvestedVitalParts;
+#endif
 
 #region NET_STUFF
 
@@ -1495,6 +1504,11 @@ if (!body.alive && last_alive) {
 OnDeath();
 } else {
 // воскрес
+#if FULLGAME
+if (Net.IsServer) {
+harvestedVitalParts = 0;
+}
+#endif
 if (Util.IsBodyLocal(body)) {
 #if FULLGAME
 if (!EndingFlow.IsFinished)

@@ -116,10 +116,20 @@ public static class CustomItemBehaviour_CryoActivate_MultiplayerPatch {
 
         return codes;
     }
-    static void Prefix(CustomItemBehaviour __instance) {
+    static void Prefix(CustomItemBehaviour __instance, out Item __state) {
+        __state = null;
         if (!Net.IsRunning) return;
         var bgo = __instance.GetOrAddComponent<BodyGetterOverrider>();
         bgo.SetNearestBody(); // Pick nearest body now
+
+        if (Net.IsClient && __instance.TryGetComponent(out Item item) &&
+            item.id == CryoCore.ItemId && item.condition > 0f)
+            __state = item;
+    }
+
+    static void Postfix(Item __state) {
+        if (__state != null && __state.condition == 0f)
+            CryoCore.MarkSpent(__state);
     }
 }
 

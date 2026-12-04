@@ -10,11 +10,9 @@ using UnityEngine;
 namespace KrokV5Optimization;
 
 /// <summary>
-/// a full snapshot repeats container_data1. a stored 0 empties the bag on other machines while the item is still inside on the host.
-/// on FinishedWorldgen, reread the live parent and store that byte again. a slot or bag with a null syncBody keeps the last real byte. a real drop still publishes 0.
-/// mark the field by repeating the real parent. do not write 0 to force the mark. the client was applying that 0 and dropping gear that had just landed.
+/// Before a rejoin baseline, repair carried links whose registered parent has changed generation.
 /// on a client, do not parent or unload until the local world is up. then keep trying until the body or bag exists. no timer. skip SafeUnloadItem when it names no container.
-/// do not let a bag byte pull an item out of a slot before LoadItem accepts it. if the id lookup misses, walk the registry.
+/// Bag retries wait for the generation named in the snapshot. If the id lookup misses, walk the registry.
 /// </summary>
 internal static class FixInvSync
 {
@@ -26,27 +24,17 @@ internal static class FixInvSync
 	internal static long Hits;
 	internal static long Retries;
 	static int Warns;
-	const float RewriteEvery = 0.5f;
 
 	private static readonly List<SyncInfo> Batch = new List<SyncInfo>(256);
-	private static readonly HashSet<SyncInfo> Seen = new HashSet<SyncInfo>();
 	private static readonly Dictionary<int, Wait> Pending = new Dictionary<int, Wait>();
 	private static readonly List<int> Done = new List<int>();
-	private static float _nextRewrite;
 	private static float _nextSweep;
 	private static bool _wasInGame;
 	private static bool _sweepQuiet;
 
-	private static MethodInfo _getInfo;
 	private static MethodInfo _apply;
 	private static MethodInfo _force;
 	private static FieldInfo _hasContainer;
-	private static FieldInfo _extra;
-	private static FieldInfo _knet;
-	private static FieldInfo _id;
-	private static FieldInfo _ver;
-	private static bool _ready;
-	private static bool _dead;
 	private static bool _ticking;
 
 	// this file's counters on the 10s report.
@@ -64,88 +52,88 @@ internal static class FixInvSync
 		OptimizerMain.Log.LogDebug("[KrokV5Opt] inv sync is in UpdateItemContainer");
 	}
 
-	// host only. walk the registry a few times because parenting one item can register another mid-loop.
+	// Host baseline repair. Normal writes publish moves and restores when they land.
 	internal static void Refresh()
 	{
-		if (!Net.IsServer || !Ready() || NetObjectRegistry.SyncRegistry == null)
+		if (!CanRefresh())
 			return;
-		int wrote = 0;
-		int skipped = 0;
-		Seen.Clear();
-		// Seen stops a pass from publishing the same SyncInfo twice. a later pass picks up ones created during the write.
-		for (int pass = 0; pass < 4; pass++)
-		{
-			Batch.Clear();
-			foreach (SyncInfo info in NetObjectRegistry.SyncRegistry.Values)
-			{
-				if (info != null)
-					Batch.Add(info);
-			}
-			int fresh = 0;
-			for (int i = 0; i < Batch.Count; i++)
-			{
-				SyncInfo info = Batch[i];
-				if (!Seen.Add(info))
-					continue;
-				fresh++;
-				int result = Publish(info);
-				if (result > 0)
-					wrote++;
-				else if (result < 0)
-					skipped++;
-			}
-		if (fresh == 0)
-			break;
-		}
-		Seen.Clear();
 		Batch.Clear();
-		Hits += wrote;
-		OptimizerMain.Log?.LogInfo("[KrokV5Opt] inv sync items=" + wrote + " skip=" + skipped);
+		Batch.AddRange(NetObjectRegistry.SyncRegistry.Values);
+		foreach (SyncInfo info in Batch)
+		{
+			if (!CanInspect(info, out Item item) || !TryReadCarriedParent(item, out var live))
+				continue;
+			if (info.container_data1.Value == live.containerExtraData1 &&
+				info.container_netId.Value == live.knetid && info.container_ver.Value == live.containerVer)
+				continue;
+			info.WriteContainerInfo();
+			Hits++;
+		}
+		Batch.Clear();
 	}
 
 	// host. true when every worn item, slot item, and bag child has a real parent id.
 	// a loose item stays 0. an item whose body or bag has no sync id yet is not ready, so the baseline waits.
 	internal static bool GearSettled()
 	{
-		if (!Net.IsServer || !Ready() || NetObjectRegistry.SyncRegistry == null)
-			return true;
+		if (!CanRefresh())
+			return false;
 		foreach (SyncInfo info in NetObjectRegistry.SyncRegistry.Values)
 		{
-			if (info == null || info.go == null)
+			if (!CanInspect(info, out Item item))
 				continue;
-			Item item;
-			try
-			{
-				item = info.item;
-			}
-			catch (Exception)
-			{
-				return false;
-			}
-			if (item == null || item.transform == null || item.transform.parent == null)
-				continue;
-			if (!OnCharacter(item.transform.parent))
-				continue;
-			if (FixContainerInfo.ParentLinkMissing(item))
-				return false;
-			if (!ReadLive(item, out byte data, out ushort net, out byte ver))
-				return false;
-			if (data == 0 || net == 0)
-				return false;
-			if (info.container_data1.Value != data || info.container_netId.Value != net || info.container_ver.Value != ver)
+			if (!TryReadCarriedParent(item, out var live) || info.container_data1.Value != live.containerExtraData1 ||
+				info.container_netId.Value != live.knetid || info.container_ver.Value != live.containerVer)
 				return false;
 		}
 		return true;
 	}
 
-	// slot, worn limb, or container. world clutter with some other parent is not character gear.
-	static bool OnCharacter(Transform parent)
+	internal static bool CanRefresh()
 	{
-		if (parent.GetComponent<InventorySlot>() != null)
-			return true;
-		if (parent.GetComponent<Limb>() != null)
-			return true;
-		return parent.GetComponent<Container>() != null;
+		if (!Net.IsServer || !Net.IsRunning || !SharedMain.LocalWorldIsGenerated || !InGame() ||
+			!Util.IsWorldInstantiated() || !WorldGeneration.world.worldExists ||
+			NetObjectRegistry.SyncRegistry == null || ItemSync.SuppressContainerWrite > 0 || PlayerCheckpoint.RestoringBody)
+			return false;
+#if FULLGAME
+		if (DeferredPlayerSaveRestore.InProgress || SaveSlots.LoadPrepared || SaveCurrentLayerExit.IsSaving ||
+			WorldSnapshotTransfer.Applying || WorldSnapshotTransfer.Failed ||
+			(WorldSnapshotTransfer.SnapshotMode && !WorldSnapshotTransfer.Applied))
+			return false;
+#endif
+		return true;
+	}
+
+	static bool CanInspect(SyncInfo info, out Item item)
+	{
+		item = null;
+		if (info == null || info.go == null || info.ItemUnavailable || info.IsRemoved ||
+			MoveCommit.Held(info.syncId) || CraftCommit.Silenced(info) || NetObjectRegistry.IsSaveStateItem(info.go))
+			return false;
+		item = info.item;
+		Transform parent = item != null ? item.transform.parent : null;
+		return parent != null && (parent.TryGetComponent(out InventorySlot _) ||
+			(item.Stats != null && item.Stats.wearable && parent.TryGetComponent(out Limb _)) ||
+			parent.TryGetComponent(out Container _));
+	}
+
+	static bool TryReadCarriedParent(Item item, out ItemSync.ItemsContainerInfo live)
+	{
+		live = null;
+		if (FixContainerInfo.ParentLinkMissing(item))
+			return false;
+		Transform parent = item.transform.parent;
+		if (parent.TryGetComponent(out InventorySlot slot) && slot.limb != null && slot.limb.dismembered)
+			return false;
+		if (parent.TryGetComponent(out Limb limb) && limb.dismembered)
+			return false;
+		if (parent.TryGetComponent(out Container box) &&
+			(!NetObjectRegistry.TryGetSyncInfo(parent.gameObject, out SyncInfo bag) || bag == null ||
+			bag.go != parent.gameObject || bag.ItemUnavailable || bag.IsRemoved || MoveCommit.Held(bag.syncId) ||
+			CraftCommit.Silenced(bag) || ItemSync.BrokenBag(bag, box)))
+			return false;
+		live = ItemSync.ItemGetContainerInfo(item);
+		return live.containerExtraData1 != 0 && live.knetid.id != 0;
 	}
 
 	// true once the local world finished generating. gear and health wait for this.
@@ -154,15 +142,10 @@ internal static class FixInvSync
 		return Util.IsWorldGenerated();
 	}
 
-	// The host repairs stale parent fields. Clients wait for the world and the parent to arrive.
+	// Clients wait for the world and the parent to arrive.
 	internal static void Tick()
 	{
-		if (Net.IsServer)
-		{
-			RewriteMismatches();
-			return;
-		}
-		if (_apply == null)
+		if (Net.IsServer || _apply == null)
 			return;
 		if (!InGame())
 		{
@@ -193,7 +176,7 @@ internal static class FixInvSync
 			foreach (KeyValuePair<int, Wait> pair in Pending)
 			{
 				SyncInfo info = pair.Value.Info;
-				if (info == null)
+				if (info == null || info.ItemUnavailable)
 				{
 					Done.Add(pair.Key);
 					continue;
@@ -214,7 +197,8 @@ internal static class FixInvSync
 					Done.Add(pair.Key);
 					continue;
 				}
-				if (TargetMissing(info))
+				if (MoveCommit.Held(info.syncId) || MoveCommit.StaleContainer(info) ||
+					ItemSync.HoldContainerReseat(info) || TargetMissing(info))
 					continue;
 				try
 				{
@@ -241,38 +225,6 @@ internal static class FixInvSync
 			Pending.Remove(Done[i]);
 	}
 
-	// Resend the live parent when stale fields still claim a slot or worn item.
-	static void RewriteMismatches()
-	{
-		float now = Time.realtimeSinceStartup;
-		if (!Net.IsRunning || now < _nextRewrite || !InGame() || !Ready() || NetObjectRegistry.SyncRegistry == null)
-			return;
-		_nextRewrite = now + RewriteEvery;
-		Batch.Clear();
-		foreach (SyncInfo info in NetObjectRegistry.SyncRegistry.Values)
-		{
-			if (info != null && info.go != null)
-				Batch.Add(info);
-		}
-		int wrote = 0;
-		for (int i = 0; i < Batch.Count; i++)
-		{
-			try
-			{
-				SyncInfo info = Batch[i];
-				if (Publish(info, onlyIfChanged: true) > 0)
-					wrote++;
-			}
-			catch (Exception)
-			{
-				// A failed live read or write must not stop the rest of the batch.
-				continue;
-			}
-		}
-		Batch.Clear();
-		Hits += wrote;
-	}
-
 	// once we're in game, pick up anything the baseline says is on a body or in a bag.
 	// stops after a quiet pass. a later field change comes back through AfterApply.
 	static void Sweep()
@@ -293,7 +245,7 @@ internal static class FixInvSync
 		for (int i = 0; i < Batch.Count; i++)
 		{
 			SyncInfo info = Batch[i];
-			if (info.container_data1.Value == 0)
+			if (info.ItemUnavailable || info.container_data1.Value == 0)
 				continue;
 			if (info.go == null)
 				info.CreateObject();
@@ -359,64 +311,6 @@ internal static class FixInvSync
 		if (ici == null || HasContainer(ici))
 			return true;
 		return false;
-	}
-
-	// host. read the live parent and store it. 1 = wrote and marked dirty, 0 = nothing to say, -1 = leave the stored byte alone.
-	static int Publish(SyncInfo info, bool onlyIfChanged = false)
-	{
-		Item item = info.item;
-		if (item == null || info.container_data1.Value == ItemSync.OfflineStored)
-			return 0;
-		if (MoveCommit.Held(info.syncId))
-			return 0;
-		if (onlyIfChanged && CraftCommit.Silenced(info))
-			return 0;
-		if (ItemSync.SuppressContainerWrite > 0) {
-			if (ItemSync.ParentTestSwap)
-				ItemSync.ParentTest("swap block publish " + ItemSync.ParentTestItem(item));
-			return 0;
-		}
-		byte storedData = info.container_data1.Value;
-		ushort storedNet = info.container_netId.Value;
-		byte storedVer = info.container_ver.Value;
-		if (onlyIfChanged && storedData == 0 && storedNet == 0 && storedVer == 0 && item.transform.parent == null)
-			return 0;
-		if (FixContainerInfo.ParentLinkMissing(item))
-			return -1;
-		if (!ReadLive(item, out byte data, out ushort net, out byte ver))
-			return -1;
-		// parent exists but its sync id is still 0. storing that would tell clients the item is loose.
-		if (net == 0 && item.transform.parent != null)
-			return -1;
-		if (net == 0)
-			ver = 0;
-		bool changed = storedData != data || storedNet != net || storedVer != ver;
-		if (onlyIfChanged && !changed)
-			return 0;
-		info.container_data1.Value = data;
-		info.container_netId.Value = net;
-		info.container_ver.Value = ver;
-		FixContainerInfo.Remember(item, net);
-		// already 0 and still loose. do not Touch, or every loose item dirties a field on each refresh.
-		if (data == 0 && !changed)
-			return 0;
-		Touch(info, "container_data1");
-		Touch(info, "container_netId");
-		Touch(info, "container_ver");
-		return 1;
-	}
-
-	// MarkDirty flags the stored byte without writing a different value. assigning the same Value does not.
-	static void Touch(SyncInfo info, string fieldName)
-	{
-		if (info == null)
-			return;
-		if (fieldName == "container_data1")
-			info.container_data1.MarkDirty();
-		else if (fieldName == "container_netId")
-			info.container_netId.MarkDirty();
-		else if (fieldName == "container_ver")
-			info.container_ver.MarkDirty();
 	}
 
 	// client retry. data >= 100 is a body slot or worn limb. data 1 is a bag.
@@ -506,9 +400,7 @@ internal static class FixInvSync
 			found = direct;
 		if (found == null)
 			found = ScanBag(net);
-		if (found != null && found.Version != ver)
-			found = null;
-		if (found == null)
+		if (found == null || found.ItemUnavailable || found.IsRemoved || found.go == null || found.Version != ver)
 			return null;
 		box = Box(found);
 		return found;
@@ -592,59 +484,5 @@ internal static class FixInvSync
 		if (_hasContainer == null)
 			_hasContainer = ici.GetType().GetField("has_container", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 		return _hasContainer != null && _hasContainer.GetValue(ici) is bool on && on;
-	}
-
-	// ItemGetContainerInfo is the same read stock uses. containerExtraData1 is the parent kind, knetid is who.
-	static bool ReadLive(Item item, out byte data, out ushort net, out byte ver)
-	{
-		data = 0;
-		net = 0;
-		ver = 0;
-		object info = _getInfo.Invoke(null, new object[] { item });
-		if (info == null)
-			return false;
-		object extra = _extra.GetValue(info);
-		object knet = _knet.GetValue(info);
-		if (!(extra is byte live) || knet == null)
-			return false;
-		object id = _id.GetValue(knet);
-		if (!(id is ushort liveNet))
-			return false;
-		data = live;
-		net = liveNet;
-		if (_ver != null && _ver.GetValue(info) is byte liveVer)
-			ver = liveVer;
-		return true;
-	}
-
-	// one-time reflection. a miss turns the host republish off. the client hooks from Arm stay.
-	static bool Ready()
-	{
-		if (_ready)
-			return true;
-		if (_dead)
-			return false;
-		try
-		{
-			Type sync = AccessTools.TypeByName("Together.ItemSync");
-			_getInfo = AccessTools.Method(sync, "ItemGetContainerInfo", new[] { typeof(Item) });
-			_apply = AccessTools.Method(typeof(SyncInfo), "UpdateItemContainer");
-			if (_getInfo == null || _apply == null)
-				throw new MissingMethodException("inv sync read");
-			_extra = AccessTools.Field(_getInfo.ReturnType, "containerExtraData1");
-			_knet = AccessTools.Field(_getInfo.ReturnType, "knetid");
-			_id = AccessTools.Field(typeof(knetid), "id");
-			_ver = AccessTools.Field(_getInfo.ReturnType, "containerVer");
-			if (_extra == null || _knet == null || _id == null || _ver == null)
-				throw new MissingFieldException("inv sync fields");
-			_ready = true;
-			return true;
-		}
-		catch (Exception ex)
-		{
-			_dead = true;
-			OptimizerMain.Log.LogWarning("[KrokV5Opt] inv sync off: " + ex.Message);
-			return false;
-		}
 	}
 }

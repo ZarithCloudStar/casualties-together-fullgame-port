@@ -35,6 +35,7 @@ public const string hug = "casualtiestogether_hug";
     public const string inventory = prefix + "inventory"; // KeyCode.I 
     public const string piggyback = prefix + "piggyback"; // KeyCode.P 
     public const string showplrs = prefix + "showplrs"; // KeyCode.LeftShift 
+    public const string dunebite = prefix + "dunebite";
 
     public static Dictionary<string, KeyCode> as_dict = new Dictionary<string, KeyCode> {
         { CoopKeybinds.pointfingerat, KeyCode.Mouse2 },
@@ -50,6 +51,7 @@ public const string hug = "casualtiestogether_hug";
         { CoopKeybinds.carry, KeyCode.O },
         { CoopKeybinds.inventory, KeyCode.I },
         { CoopKeybinds.showplrs, KeyCode.LeftShift },
+        { CoopKeybinds.dunebite, KeyCode.K },
     };
     public static bool IsWoundViewSameAsOG() {
         return KeyBinds.GetBind(CoopKeybinds.woundview) == KeyBinds.GetBind("woundview");

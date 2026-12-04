@@ -221,7 +221,7 @@ ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var giverPlr, out va
 ) {
 
 if (
-(giver == target_nb || !MedicalSync.IsRefusingHelp(target_nb.body))
+(giver == target_nb || !MedicalSync.IsRefusingHelp(target_nb.body) || si.item.Stats.ignoreDepression)
 && KM.DistanceCheck(giver, target_nb.body, SharedMain.max_player_interaction_distance * 1.6f)
 && (si.item.Stats.usable || si.item.Stats.wearable)
 && ItemSync.CheckIfBodyReachThisItem(si, giver.body)
@@ -407,6 +407,13 @@ public static class Body_Attack_MultiplayerPatch {
 
     // returns the damage dealt, kinda
     public static float DoPVPMeleeDamage(Body attacker, Limb target, AttackInfo atk, float armstrength, Item used_tool, out Vector2 knockback) {
+#if FULLGAME
+        // Resolve corpse targets from the reported hit using each peer's body state.
+        // Only the server knows which attached vital parts were already harvested.
+        if (!target.body.alive) {
+            target = CombatStuff.CannibalismGetFarthestLimbToBeEfficient(target);
+        }
+#endif
 
         var attack_dir = KM.NormalTo(attacker.limbs[1].transform.position, attacker.targetLookPos);
 
@@ -1133,11 +1140,13 @@ return building_dmg;
         if (__state.candoattack) { // actually attacked
             if (Net.IsRunning && Util.IsWorldGenerated()) {
 
+#if !FULLGAME
                 if (_LastHitLimb != null) {
                     if (!_LastHitLimb.body.alive) { // if its cannibalizm, force hit the most far away body parts for maximum meat output .  aw hell nah wtf am i talkin bout 
                         _LastHitLimb = CombatStuff.CannibalismGetFarthestLimbToBeEfficient(_LastHitLimb);
                     }
                 }
+#endif
 
                 var holditem = __instance.GetItem(__instance.handSlot);
 
@@ -3095,7 +3104,7 @@ var limbindex = Util.GetLimbIndex(limb);
 if (limb.isHead && (limb.body.IsDeadOrCriticallyDying())) {
 return true;
 }
-if (Util.GetLimbIndex(limb) <= 2) { // is Head or UpTorso or DownTorso
+if (limbindex <= 2) { // is Head or UpTorso or DownTorso
 if (limb.body.alive) { // dont allow removing important limbs from alive players
 return false;
 }
@@ -3115,19 +3124,22 @@ if (!limb.body.limbs[13].dismembered) {
 return false;
 }
 
-if (limb.isVital) { // is UpTorso
-if (!limb.body.limbs[(int)Body.LimbNum.Head].dismembered) {// only allow if head is removed
-return false;
-}
-} else { // is DownTorso
-if (!limb.body.limbs[(int)Body.LimbNum.UpTorso].dismembered) {// only allow if uptorso is removed (but by then it will be already gone because of how Dismember works)
-return false;
-}
-}
+var prerequisite = limb.isVital ? Body.LimbNum.Head : Body.LimbNum.UpTorso;
+return IsVitalPartRemovedForButchering(limb.body, prerequisite);
 }
 }
 // Arms and legs may both be amputated, matching the base game (e.g. two PEO prostheses).
 return true;
+}
+
+static bool IsVitalPartRemovedForButchering(Body body, Body.LimbNum part) {
+#if FULLGAME
+if (Net.IsServer && !body.alive && body.TryGetNetBody(out var npc) &&
+    (npc.harvestedVitalParts & (1 << (int)part)) != 0) {
+return true;
+}
+#endif
+return body.limbs[(int)part].dismembered;
 }
 
 public static Limb CannibalismGetFarthestLimbToBeEfficient(Limb limb) {
@@ -3155,10 +3167,15 @@ break;
 if (!found_something_else) { // no other limbs are left, now eat the torso ig
 
 if (limb.isVital) {
-if (!limb.body.limbs[(int)Body.LimbNum.Head].dismembered) {
+if (!IsVitalPartRemovedForButchering(limb.body, Body.LimbNum.Head)) {
 return limb.body.limbs[(int)Body.LimbNum.Head];
 }
-} else if (!limb.body.limbs[(int)Body.LimbNum.UpTorso].dismembered) {
+} else if (!IsVitalPartRemovedForButchering(limb.body, Body.LimbNum.UpTorso)) {
+#if FULLGAME
+if (!IsVitalPartRemovedForButchering(limb.body, Body.LimbNum.Head)) {
+return limb.body.limbs[(int)Body.LimbNum.Head];
+}
+#endif
 return limb.body.limbs[(int)Body.LimbNum.UpTorso];
 }
 }
@@ -3191,7 +3208,24 @@ if (limb.body.TryGetComponent(out NetBody npc)) {
 
 var notaccidental = limb.body.IsDeadOrCriticallyDying();
 
-foreach (Limb lowerLimb in TourniquetScript.GetLowerLimbs(limb)) {
+IEnumerable<Limb> dropLimbs;
+#if FULLGAME
+int part = Util.GetLimbIndex(limb);
+if (part <= (int)Body.LimbNum.DownTorso) {
+// Fullgame leaves these parts attached. Mark the targeted part before the alternating drop check.
+byte bit = (byte)(1 << part);
+bool canHarvest = Net.IsServer && !limb.body.alive && (npc.harvestedVitalParts & bit) == 0;
+if (canHarvest) {
+npc.harvestedVitalParts |= bit;
+}
+dropLimbs = canHarvest ? new[] { limb } : Array.Empty<Limb>();
+} else
+#endif
+{
+dropLimbs = TourniquetScript.GetLowerLimbs(limb);
+}
+
+foreach (Limb lowerLimb in dropLimbs) {
 lowerLimb.shrapnel = 0;// original does not do that lol
 
 if (lowerLimb.dismembered) {

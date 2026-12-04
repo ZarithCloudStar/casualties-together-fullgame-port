@@ -580,7 +580,8 @@ public static class PlayerCheckpoint {
             return;
         if (!ScavPlayer.TryGetPlayerFromClientId(playerId, out ScavPlayer plr) || plr == null)
             return;
-        Reclaim(plr.body, list);
+        if (Reclaim(plr.body, list))
+            RegisterBody(plr.body);
     }
 
     internal static void ForgetGear(ushort playerId) {
@@ -601,9 +602,9 @@ public static class PlayerCheckpoint {
         return parent.GetComponent<Container>() != null;
     }
 
-    static void Reclaim(Body body, List<Item> list) {
+    static bool Reclaim(Body body, List<Item> list) {
         if (body == null || list == null)
-            return;
+            return false;
         int moved = 0;
         for (int i = 0; i < list.Count; i++) {
             Item item = list[i];
@@ -619,6 +620,7 @@ public static class PlayerCheckpoint {
         }
         if (moved > 0 && log.verbose)
             log.l($"load gear back on {body} x{moved}");
+        return moved > 0;
     }
 
     // A body-root parent has no wire representation (it is published as ground).

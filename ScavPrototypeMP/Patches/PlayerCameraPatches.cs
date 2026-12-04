@@ -273,8 +273,8 @@ UIInGame.StopPlayerInteractionMenu();
 }
 }
 
-// dune: K attempts bite on hovered player (consent skipped if they are unconscious)
-if (Input.GetKeyDown(KeyCode.K)) {
+// Attempt a Dune bite on the hovered player.
+if (Input.GetKeyDown(KeyBinds.GetBind(CoopKeybinds.dunebite))) {
 NetBody.TryDuneKeybindBite();
 }
 

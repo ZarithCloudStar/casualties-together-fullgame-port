@@ -1,6 +1,6 @@
 namespace Together;
 
-// Bag links also check the version because the next spawn of that id can be a different bag.
+// A reused entity id does not identify the same body or bag.
 internal static class ContainerLink {
     internal static byte VersionOf(NetBody body) {
         if (body == null || body.syncBody == null) {
@@ -18,11 +18,14 @@ internal static class ContainerLink {
         if (id == 0) {
             return false;
         }
-        if (!NetBody.TryGetNetBodyFromId(new knetid(id), out body) || body == null || body.syncBody == null) {
+        if (!NetBody.TryGetNetBodyFromId(new knetid(id), out NetBody owner) || owner == null || owner.syncBody == null) {
             return false;
         }
-        // The body with this id is the one in the session. A stale version hid the
-        // hotbar item and prevented it from being taken out.
+        if (owner.syncBody.IsDestroyed || owner.syncBody.IsRemoved || owner.syncBody.Id != id ||
+            owner.syncBody.Version != item.container_ver.Value) {
+            return false;
+        }
+        body = owner;
         return true;
     }
 
@@ -35,7 +38,7 @@ internal static class ContainerLink {
         if (id == 0) {
             return false;
         }
-        if (!NetObjectRegistry.TryGetSyncInfo(new knetid(id), out bag) || bag == null || bag.ItemUnavailable || bag.go == null) {
+        if (!NetObjectRegistry.TryGetSyncInfo(new knetid(id), out bag) || bag == null || bag.ItemUnavailable || bag.IsRemoved || bag.go == null) {
             return false;
         }
         if (bag.Version != item.container_ver.Value) {

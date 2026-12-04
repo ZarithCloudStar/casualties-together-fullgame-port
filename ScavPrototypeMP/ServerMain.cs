@@ -120,6 +120,9 @@ nb.plr.playerColor = plrcolor;
 }
 if (Multiplayer.rules.SavePlayerInventory && invholder != null && inventory != null) {
 var storedItems = invholder.GetComponentsInChildren<Item>(true);
+// Parenting callbacks can run while only part of the stored inventory has moved.
+ItemSync.SuppressContainerWrite++;
+try {
 invholder.SetActive(true);
 
 for (int i = 0; i < Mathf.Min(inventory.Length, body.slots.Length); i++) {
@@ -143,6 +146,9 @@ if (item.transform.parent == invholder.transform) {
 item.transform.position = body.transform.position + Vector3.up;
 HeldSeat.Detach(item);
 }
+}
+} finally {
+ItemSync.SuppressContainerWrite--;
 }
 
 foreach (var item in storedItems) {

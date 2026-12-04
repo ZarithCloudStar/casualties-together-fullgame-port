@@ -1,11 +1,19 @@
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 namespace Together;
 [HarmonyPatch(typeof(Body), "HandleBody")]
 static class Body_HandleBody_MpSleepSpeed {
         static void Prefix(Body __instance, out float __state) {
-            __state = __instance.sleepCycleSpeed;
-            if (!Net.IsRunning || __instance == null || !__instance.alive || !__instance.TryGetNetBody(out NetBody nb) || !nb.IsPlayer) {
+            __state = __instance != null ? __instance.sleepCycleSpeed : 0f;
+            if (!Net.IsRunning || __instance == null || !__instance.alive || !__instance.TryGetNetBody(out NetBody nb)) {
+                PiggybackSleep.RestoreSurface(__instance);
+                return;
+            }
+
+            // HandleBody uses curSleep before the ground check in Body.Update.
+            PiggybackSleep.UpdateRider(nb);
+            if (!nb.IsPlayer) {
                 return;
             }
 
@@ -38,10 +46,57 @@ static class Body_HandleBody_MpSleepSpeed {
         }
     }
 
-[HarmonyPatch(typeof(Body), "HandleGroundedState")]
-static class Body_HandleGroundedState_PiggySleep {
-    static void Postfix(Body __instance) {
-        if (Net.IsRunning && __instance.alive && __instance.TryGetNetBody(out var body) && body.piggybacking_on != null)
+[HarmonyPatch]
+static class PiggybackSleep {
+    sealed class Surface {
+        public Body.SleepQuality Quality;
+    }
+
+    static readonly ConditionalWeakTable<Body, Surface> surfaces = new();
+
+    internal static void UpdateRider(NetBody nb) {
+        Body body = nb.body;
+        if (!nb.IsPiggybacking()) {
+            RestoreSurface(body);
+            return;
+        }
+
+        surfaces.GetValue(body, b => new Surface { Quality = b.curSleep });
+        body.curSleep = Body.SleepQuality.Okay;
+    }
+
+    internal static void RestoreSurface(Body body) {
+        if (body != null && surfaces.TryGetValue(body, out var surface)) {
+            body.curSleep = surface.Quality;
+            surfaces.Remove(body);
+        }
+    }
+
+    [HarmonyPostfix, HarmonyPatch(typeof(NetBody), nameof(NetBody.StartPiggyback))]
+    static void OnPickup(NetBody __instance, bool __result) {
+        if (__result && Net.IsRunning && __instance.body != null && __instance.body.alive)
+            UpdateRider(__instance);
+    }
+
+    // Both the public release and the keepPose sync path call this overload.
+    [HarmonyPostfix, HarmonyPatch(typeof(NetBody), nameof(NetBody.StopPiggyback), new[] { typeof(bool), typeof(bool) })]
+    static void OnRelease(NetBody __instance, bool __result) {
+        if (__result)
+            RestoreSurface(__instance.body);
+    }
+
+    // Start from the last surface score because a ground check can miss in midair.
+    [HarmonyPrefix, HarmonyPriority(Priority.First), HarmonyPatch(typeof(Body), "HandleGroundedState")]
+    static void BeforeGround(Body __instance) {
+        if (surfaces.TryGetValue(__instance, out var surface))
+            __instance.curSleep = surface.Quality;
+    }
+
+    [HarmonyPostfix, HarmonyPriority(Priority.Last), HarmonyPatch(typeof(Body), "HandleGroundedState")]
+    static void AfterGround(Body __instance) {
+        if (surfaces.TryGetValue(__instance, out var surface)) {
+            surface.Quality = __instance.curSleep;
             __instance.curSleep = Body.SleepQuality.Okay;
+        }
     }
 }

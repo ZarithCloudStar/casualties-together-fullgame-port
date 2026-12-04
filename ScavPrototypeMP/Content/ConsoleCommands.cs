@@ -2526,6 +2526,83 @@ log.l($"DEV : verbose = {Multiplayer.verbose} ");
 }, null));
 
 #if FULLGAME
+#if TESTING
+// Dev-only: spawn a crystal with a chosen effect for EMP/trap testing.
+RegisterCommand_LocalOnly(new Command("spawncrystal", "MP DEV - spawn a crystal at the cursor with a chosen effect", (string[] splited) => {
+con.CheckForWorld();
+if (Net.IsRunning && !Net.IsServer) {
+con.LogToConsole("spawncrystal: host/server only.");
+return;
+}
+string size = "crystalmedium";
+string effectName = "emp";
+if (splited.Length > 1) {
+if (splited[1].StartsWith("crystal", StringComparison.OrdinalIgnoreCase)) {
+size = splited[1];
+if (splited.Length > 2) effectName = splited[2];
+} else {
+effectName = splited[1];
+}
+}
+GameObject prefab = Resources.Load<GameObject>(size);
+if (prefab == null || prefab.GetComponent<CrystalBehaviour>() == null) {
+con.LogToConsole($"spawncrystal: unknown crystal size '{size}'.");
+return;
+}
+CrystalEffect effect = effectName.ToLowerInvariant() switch {
+"emp" => new CrystalEMP(),
+"burning" or "fire" => new CrystalBurning(),
+"electric" or "shock" => new CrystalElectric(),
+"healing" or "heal" => new CrystalHealing(),
+"unstable" => new CrystalUnstable(),
+"gravity" => new CrystalGravity(),
+"septic" => new CrystalSeptic(),
+"teleport" => new CrystalTeleport(),
+"kinetic" => new CrystalKinetic(),
+"metamorphic" => new CrystalMetamorphic(),
+"blinding" => new CrystalBlinding(),
+"fragile" => new CrystalFragile(),
+"irradiated" => new CrystalIrradiated(),
+"temperature" or "heater" => new CrystalTemperature(),
+"mimic" => new CrystalMimic(),
+"dripping" => new CrystalDripping(),
+"shy" => new CrystalShy(),
+_ => null
+};
+if (effect == null) {
+con.LogToConsole($"spawncrystal: unknown effect '{effectName}'.");
+return;
+}
+Vector2 pos = Camera.main.ScreenToWorldPoint(Input.mousePosition);
+GameObject go = Utils.Create(size, pos, 0f);
+if (go == null || !go.TryGetComponent(out CrystalBehaviour crystal)) {
+con.LogToConsole("spawncrystal: crystal prefab did not create a CrystalBehaviour.");
+return;
+}
+crystal.crystalSize = 1f;
+crystal.effects = new List<CrystalEffect> { effect };
+effect.crystal = crystal;
+effect.Start();
+crystal.build.health = 2000f;
+crystal.build.ignoreBodyOptimize = true;
+if (go.TryGetComponent(out Rigidbody2D rb)) {
+rb.bodyType = RigidbodyType2D.Static;
+rb.simulated = false;
+}
+crystal.CheckCurrentChunk(WorldGeneration.world.GetClosestChunkScript(pos));
+if (Net.IsRunning) {
+var sync = NetObjectRegistry.Server_EnsureItemIsNetworkRegistered(go);
+if (sync == null) {
+con.LogToConsole("spawncrystal: network registration failed.");
+return;
+}
+CrystalSync.Get(crystal).SendState();
+}
+con.LogToConsole($"spawncrystal: {size} effect={effectName} at {pos}.");
+}, null,
+("string size", "crystalmini/crystalsmall/crystalmedium/crystalbig/crystalmassive"),
+("string effect", "emp/burning/electric/healing/unstable/gravity/septic/teleport/kinetic/metamorphic/blinding/fragile/irradiated/temperature/mimic/dripping/shy")));
+#endif
 // host/client crystal fingerprint dump for sync validation
 RegisterCommand_LocalOnly(new Command("dumpcrystals", "MP - dump crystal size/color/effects fingerprints", (string[] splited) => {
 int limit = 32;

@@ -43,12 +43,17 @@ static class PauseHandler_Update_MultiplayerPatch {
 [HarmonyPatch(typeof(Locale), nameof(Locale.LoadLanguage))]
 static class Locale_LoadLanguage_MultiplayerPatch {
     static void Postfix() {
-        // make the local text for keybinds work
+        // The stock settings UI asks for gamesetcasualtiestogether_*, without the
+        // underscore after "gameset". Fill that exact key with the loaded language,
+        // and also mirror the canonical key for any other lookup path.
         foreach (var keybind_label in Lang.EN.Where(x => x.Key.StartsWith("gameset_"))) {
-            var key = "gameset" + keybind_label.Key.TrimStart("gameset_");
-            if (!Locale.currentLang.other.ContainsKey(key)) {
-                Locale.currentLang.other[key] = keybind_label.Value;
-            }
+            var suffix = keybind_label.Key.Substring("gameset_".Length);
+            var uiKey = "gameset" + suffix;
+            var canonicalKey = "gameset_" + suffix;
+            var localized = Lang.Get(keybind_label.Key);
+            Locale.currentLang.other[uiKey] = localized;
+            if (!Locale.currentLang.other.ContainsKey(canonicalKey))
+                Locale.currentLang.other[canonicalKey] = localized;
         }
     }
 }
