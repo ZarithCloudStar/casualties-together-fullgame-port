@@ -596,6 +596,8 @@ public static class PlayerCheckpoint {
         string key = PersistentKey(plr);
         if (string.IsNullOrEmpty(key) || !_gear.TryGetValue(key, out List<Item> list))
             return;
+        if (list.Count > 0)
+            log.l($"[gear] reclaim player={plr.playerName} key={key} items={list.Count}");
         if (Reclaim(plr.body, list))
             RegisterBody(plr.body);
     }
@@ -650,6 +652,8 @@ public static class PlayerCheckpoint {
                 // Reconnect, body rebuild or a reused player id can leave a gear
                 // reference pointing at somebody else's body. Never pull that gear
                 // onto this player: that is how a rejoin "stole" a teammate's bag.
+                if (foreign < 3)
+                    log.l($"[gear] skip {item.id} owned by {owner.name} (target={body.name})");
                 list.RemoveAt(i);
                 foreign++;
                 continue;
