@@ -13,6 +13,8 @@ KNOWN ISSUES:
 - 重连物品归属
 	PlayerCheckpoint 的待回收装备改为按持久 ID（Steam ID / 无 Steam 时名字）记录，重连换 playerId 不再丢失、复用旧 playerId 也不再继承别人的列表。
 	回收前按持久 ID 判定归属：无主、挂在本人的身体（含重连后本人旧身体残留）才回收；属于其他玩家的引用直接丢弃并记日志，不再把队友的背包/物品拉到自己身上。
+	根因：LES 的 RemovePlayer 会立即回收 NetPlayer id（第三方库），断连即回池；_gear 原先按 playerId 记列表，断连重连换 id 后旧列表滞留原 id，被下一位拿到同 id 的玩家继承并回收（weeds 的 48 件被重连的向家触发），落在其出生点。
+	详见 BUGFIX-GEAR-OWNERSHIP-16.md。
 - 载入诊断
 	body-only 载入记录 items / freeSlots(前->后)/槽位数；落座失败时记录空闲槽数与 onlyHoldInHands，便于下一轮定位“no inventory seat”批量落地。
 - 远程跳跃异常
