@@ -587,7 +587,7 @@ public static class PlayerCheckpoint {
                 list.Add(item);
         }
         _born.Clear();
-        Reclaim(plr.body, list);
+        Reclaim(plr.body, list, id);
     }
 
     internal static void ReclaimGear(ushort playerId) {
@@ -598,7 +598,7 @@ public static class PlayerCheckpoint {
             return;
         if (list.Count > 0)
             log.l($"[gear] reclaim player={plr.playerName} key={key} items={list.Count}");
-        if (Reclaim(plr.body, list))
+        if (Reclaim(plr.body, list, key))
             RegisterBody(plr.body);
     }
 
@@ -635,7 +635,7 @@ public static class PlayerCheckpoint {
         return parent.GetComponent<Container>() != null;
     }
 
-    static bool Reclaim(Body body, List<Item> list) {
+    static bool Reclaim(Body body, List<Item> list, string ownerKey) {
         if (body == null || list == null)
             return false;
         int moved = 0;
@@ -648,7 +648,7 @@ public static class PlayerCheckpoint {
                 continue;
             }
             Body owner = OwnerBody(item);
-            if (owner != null && owner != body) {
+            if (GearOwner.IsForeign(owner != null, owner == body, OwnerKey(owner), ownerKey)) {
                 // Reconnect, body rebuild or a reused player id can leave a gear
                 // reference pointing at somebody else's body. Never pull that gear
                 // onto this player: that is how a rejoin "stole" a teammate's bag.
@@ -685,6 +685,15 @@ public static class PlayerCheckpoint {
                 return body;
         }
         return null;
+    }
+
+    // Persistent id of the player whose body this is, or null when it cannot be
+    // resolved (no NetBody / no player yet). Used only to compare owners, never as
+    // the source of truth for what to reclaim.
+    static string OwnerKey(Body body) {
+        if (body == null)
+            return null;
+        return body.TryGetNetBody(out NetBody nb) && nb.plr != null ? PersistentKey(nb.plr) : null;
     }
 
     static int FreeSlots(Body body) {

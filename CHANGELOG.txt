@@ -12,7 +12,7 @@ KNOWN ISSUES:
  --- 5.5.6-cu-port-bugfix2-togetherbugfix --- 06.12.2026 --- 重连物品归属 / 远程跳跃异常 / 芯片站点深度 ---
 - 重连物品归属
 	PlayerCheckpoint 的待回收装备改为按持久 ID（Steam ID / 无 Steam 时名字）记录，重连换 playerId 不再丢失、复用旧 playerId 也不再继承别人的列表。
-	回收前检查物品当前父级 Body：已属于其他玩家身体的引用直接丢弃并记日志，不再把队友的背包/物品拉到自己身上。
+	回收前按持久 ID 判定归属：无主、挂在本人的身体（含重连后本人旧身体残留）才回收；属于其他玩家的引用直接丢弃并记日志，不再把队友的背包/物品拉到自己身上。
 - 载入诊断
 	body-only 载入记录 items / freeSlots(前->后)/槽位数；落座失败时记录空闲槽数与 onlyHoldInHands，便于下一轮定位“no inventory seat”批量落地。
 - 远程跳跃异常
