@@ -500,6 +500,8 @@ public class SyncBody : PredictableEntityLogic {
                         ScavPlayer.TryGetLocalNetBody(out nb);
                         var sb = this;
                         NetBody._Internal_RegisterLiteNetLib(nb, parent.player, ref sb);
+                        if (nb != null)
+                            StartChallenges.Apply(parent.player, nb.body);
                     } else {
                         nb = NetBody.CreateNewPlayerCharacter(parent.player, this);
                     }

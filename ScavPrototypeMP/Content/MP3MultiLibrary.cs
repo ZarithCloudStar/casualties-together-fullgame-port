@@ -28,6 +28,13 @@ internal static class MP3MultiLibrary {
     internal static bool SyncEnabled => Net.IsRunning && Multiplayer.rules.EnableMP3Sync;
     internal static bool Enabled => SyncEnabled && Multiplayer.rules.AllowClientMP3Sources;
     internal static readonly Dictionary<knetid, MP3LibrarySource> Sources = new();
+
+    internal static void Forget(knetid playerId) {
+        if (playerId.id == 0)
+            return;
+        if (Sources.Remove(playerId))
+            Revision++;
+    }
     internal static List<MP3Track> LocalTracks = new();
     internal static int Revision;
     internal static string Folder => Path.Combine(Application.dataPath, "custommusic");

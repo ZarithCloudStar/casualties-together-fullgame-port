@@ -1377,10 +1377,7 @@ log.error($"{nameof(ScavPlayer)}.{nameof(OnDestroy)}: saving plr state: " + e.To
 if (ScavPlayer.ClientIdToPlayerDict.TryGetValue(this.playerId, out ScavPlayer currentPlayer) &&
 ReferenceEquals(currentPlayer, this)) {
 ScavPlayer.ClientIdToPlayerDict.Remove(this.playerId);
-CraftCommit.Forget(this.playerId);
-MoveCommit.Forget(this.playerId);
-FallCatch.Forget(this.playerId.id);
-Body_Attack_MultiplayerPatch.Forget(this.playerId);
+PlayerSessionState.ForgetCurrent(this);
 }
 ServerMain._UpdateSpecialPlayerLists();
 SharedMain.ForceUpdatePlayerLists();

@@ -1140,15 +1140,10 @@ plr.characterSelected = sb.characterSelected.Value;
 var nb = sb.nb;
 
 nb.SetPlayer(plr);
-#if FULLGAME
-// Vanilla's amputee setup runs only on PlayerCamera.main.body.
-// A fresh server mirror needs the same starting limbs before any
-// health packet is sent. Subsequent save restoration wins as usual.
-if (Net.IsServer && !plr.IsLocal && WorldGeneration.GetRunSettingBool("amputee")) {
-foreach (int root in new[] { 3, 6, 9, 12 })
-nb.body.limbs[root].AttachProsthetic(Item.PegLimbInfo(), isLoad: true);
-}
-#endif
+// Vanilla's layer-0 challenge setup runs only on PlayerCamera.main.body.
+// Apply the same start settings to remote mirrors on the host and to a
+// client's own body once the host settings are available.
+StartChallenges.Apply(plr, nb.body);
 
 if (Net.IsServer && had_sb && !PortSpeciesSwap.Rebuilding) {
 var pid = plr.GetPersistentId();

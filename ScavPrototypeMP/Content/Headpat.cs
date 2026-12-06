@@ -23,6 +23,10 @@ namespace Together {
 
         static readonly Dictionary<ushort, double> BuffReadyAt = new Dictionary<ushort, double>();
 
+        internal static void Forget(ushort playerId) {
+            BuffReadyAt.Remove(playerId);
+        }
+
         static bool _open;
         static int _inputFrame = -1;
         static int _tickFrame = -1;

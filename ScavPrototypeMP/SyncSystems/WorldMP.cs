@@ -141,8 +141,14 @@ public class WorldMP : CasualtiesTogetherSingleton {
     public static void ApplyRunSettings(in string base64) {
         ApplyRunSettings(ReadRunSettings(base64));
     }
+    // Set once the host's settings have reached this client. Until then a
+    // client must not bake its local defaults into a freshly spawned body.
+    internal static bool HostRunSettingsKnown { get; private set; }
+    internal static void ClearHostRunSettingsKnown() => HostRunSettingsKnown = false;
+
     public static void ApplyRunSettings(Dictionary<string, object> newRunSettings) {
         var oldset = runSettings;
+        HostRunSettingsKnown = true;
         if (PreRunScript.instance != null) {
             PreRunScript.instance.runSettings = newRunSettings;
             PreRunScript.instance.currentPreset = 6;
@@ -163,6 +169,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
         }
         ChipState.ApplyHostRunSettings(newRunSettings, "ApplyRunSettings", Util.IsInWorld());
 #endif
+        StartChallenges.ApplyConnected();
     }
 
 

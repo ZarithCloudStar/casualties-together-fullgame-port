@@ -15,6 +15,17 @@ namespace Together;
 
 
 
+#if FULLGAME
+// The lifepod pump is a child of the pod background, not a synced building.
+// If both machines run PumpLoop they move the same liquid at different random
+// times and their fluid grids drift apart. The host owns the fluid chunks, so
+// only the host should run the pump; clients receive the resulting chunks.
+[HarmonyPatch(typeof(LifepodPump), nameof(LifepodPump.Start))]
+static class LifepodPump_Start_MultiplayerPatch {
+    static bool Prefix() => !Net.IsRunning || !Net.IsClient;
+}
+#endif
+
 [HarmonyPatch(typeof(OilPipeScript), nameof(OilPipeScript.Start))]
 static class OilPipeScript_Start_MultiplayerPatch {
     static void Postfix(OilPipeScript __instance) {

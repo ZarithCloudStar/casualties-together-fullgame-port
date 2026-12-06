@@ -22,6 +22,12 @@ KNOWN ISSUES:
 	修复客机 CLIENT_PlayerJumpRelay 每次报 KeyNotFoundException（单份客机日志 1819 次），以及主机 SERVER_PlayerJump 的 SUS 报错；远程跳跃不再在 rb.velocity 之前中断。
 - 芯片站点深度
 	新增 TogetherChipSite 通道：主机把 WorldPlaceChip 生成的芯片位置下发，客机在雇佣兵局用主机值设置深度计芯片标记，并记录两端位置与深度。
+- 玩家会话状态
+	LiteEntitySystem 回收 playerId 前先按玩家对象清空 CraftCommit、MoveCommit、FallCatch、摸头、扔队友、MP3 等 per-player 表；重连或复用 id 不再继承上一个玩家的状态，装备表继续按持久 ID 回收。
+- 开局挑战
+	层级 0 的 mindwiped / zeroskills / blind / amputee 现在也会应用到主机的远端玩家镜像和客机自己的本地身体；客机在收到主机 run settings 前不会先用本地默认值锁定。
+- 维生舱泵
+	泵的 PumpLoop 改为只在主机运行；客机不再自己跑一份随机相位的泵，只接收主机同步的流体区块，避免主机/客机液体状态不一致。
 
  --- 5.5.4-cu-port-bugfix8-nogce --- 29.11.2026 --- 回退分支：无 GCE 适配 ---
 - 回退

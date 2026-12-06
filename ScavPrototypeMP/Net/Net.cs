@@ -253,6 +253,22 @@ public static class Net {
         }
 
         try {
+            // LiteEntitySystem recycles the player id inside RemovePlayer. Clear
+            // every per-player table before that happens so the next player
+            // admitted with the same id cannot inherit this player's state.
+            try {
+                ScavPlayer plr = null;
+                foreach (var candidate in ScavPlayer.ClientIdToPlayerDict.Values) {
+                    if (candidate != null && ReferenceEquals(candidate.BasePlayer, player)) {
+                        plr = candidate;
+                        break;
+                    }
+                }
+                if (plr != null)
+                    PlayerSessionState.Forget(plr);
+            } catch (System.Exception e) {
+                log.error($"[session] cleanup before RemovePlayer {player}: {e}");
+            }
             manager.RemovePlayer(player);
         } finally {
             removingServerPlayers.Remove(player);
@@ -528,6 +544,7 @@ public static class Net {
                 }
             }
             _clientRunSettingsBeforeConnect = null;
+            WorldMP.ClearHostRunSettingsKnown();
 
             ClientMain.LOCAL_PING = 0;
 

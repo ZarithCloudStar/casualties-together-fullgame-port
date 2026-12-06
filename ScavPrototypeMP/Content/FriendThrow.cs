@@ -19,6 +19,11 @@ internal static class FriendThrow {
 
     static readonly Dictionary<ushort, float> NextThrow = new Dictionary<ushort, float>();
     static readonly Dictionary<ushort, float> LooseUntil = new Dictionary<ushort, float>();
+
+    internal static void Forget(ushort playerId) {
+        NextThrow.Remove(playerId);
+        LooseUntil.Remove(playerId);
+    }
     static bool _registered;
     static int _throwFrame = -1;
 
