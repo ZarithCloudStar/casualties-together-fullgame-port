@@ -574,6 +574,9 @@ static class WorldGeneration_Update_EarthquakeBlocksPatch {
     static void Postfix(WorldGeneration __instance) {
         if (!Net.IsServer || __instance == null || __instance.earthquakeIntensity <= 0f)
             return;
+#if FULLGAME
+        if (Util.GameIsFull() && !WorldChunkReadiness.CanApplyEarthquake(__instance)) return;
+#endif
         float dt = Time.deltaTime;
         if (dt <= 0f)
             return;
@@ -820,6 +823,9 @@ public static class WorldGeneration_GenerateWorld_MultiplayerPatch {
 
     public static bool Prefix(WorldGeneration __instance, ref IEnumerator __result) {
         __result = WorldMP.Patched_GenerateWorld(__instance);
+#if FULLGAME
+        if (LoadReconnect.HostLoading) __result = LoadReconnect.GuardHostLoad(__result);
+#endif
         return false;
     }
 
@@ -939,7 +945,8 @@ public static class WorldGeneration_UpdateAmbientLight_MultiplayerPatch {
     //OG: WorldGeneration.UpdateAmbientLight V7.0.1
     public static float GetRunSettingsAmbientLightIntensity() {
         float intensity = 0f;
-        switch (WorldMP.runSettings.GetValueOrDefault("ambientlight", 1)) {
+        var settings = CasualtiesMultiplayerAPI.BattleRoyale.ResolveHostRunSettings(WorldMP.runSettings);
+        switch (settings?.GetValueOrDefault("ambientlight", 1) ?? 1) {
             case 1:
             intensity = 0.12f;
             break;

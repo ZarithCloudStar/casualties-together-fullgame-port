@@ -126,11 +126,7 @@ public abstract class MP3PlayerAudioStreamPlayerBase : StreamedAudioOutput {
     }
     protected void CleanupMP3Output() {
         Silence();
-        if (audioSource != null) Destroy(audioSource);
-        if (lowpass != null) Destroy(lowpass);
-        if (clip != null) Destroy(clip);
-        var decoder = Traverse.Create(this).Field("opus_decoder").GetValue<IDisposable>();
-        decoder?.Dispose();
+        CleanupAudioOutput();
     }
     protected override void Awake() {
         max_hear_distance = 82;
@@ -154,23 +150,38 @@ public class MP3HostAudioMonitor : MP3PlayerAudioStreamPlayerBase {
         ReceivedFrames++;
     }
     void LateUpdate() {
-        if (!MP3MultiLibrary.SyncEnabled || Item == null) { Silence(); Destroy(this); return; }
+        if (!MP3MultiLibrary.SyncEnabled || Item == null || (lastFrame > 0 && Time.realtimeSinceStartupAsDouble - lastFrame > 3)) {
+            Silence();
+            Destroy(gameObject);
+            return;
+        }
         transform.position = Item.transform.position;
         if (Time.realtimeSinceStartupAsDouble >= reportAt) {
             reportAt = Time.realtimeSinceStartupAsDouble + 10;
             log.l($"[mp3-host] frames={ReceivedFrames} maxGapMs={MaxFrameGap * 1000:0} bufferedMs={BufferedSamples * 1000 / Math.Max(1, sample_rate)} underruns={PlaybackUnderruns}");
         }
     }
-    void OnDestroy() { CleanupMP3Output(); }
+    void OnDestroy() {
+        MP3MultiLibrary.ForgetHostMonitor(Item, this);
+        CleanupMP3Output();
+    }
 }
 
 public class MP3PlayerAudioStreamPlayer_ClientOnly : MP3PlayerAudioStreamPlayerBase {
-    void OnDestroy() { CleanupMP3Output(); }
+    internal Item SourceItem;
+    internal bool OwnsEmitter;
+    void OnDestroy() {
+        if (OwnsEmitter) MP3MultiLibrary.ForgetClientOutput(SourceItem, this);
+        CleanupMP3Output();
+    }
     void LateUpdate() {
-        if (!MP3MultiLibrary.SyncEnabled || !MP3MultiLibrary.Near(GetComponent<Item>(), ScavPlayer.LocalPlayer) || TimeTheBufferEnded > 3) {
+        if (!MP3MultiLibrary.SyncEnabled || !MP3MultiLibrary.Near(SourceItem != null ? SourceItem : GetComponent<Item>(), ScavPlayer.LocalPlayer) || TimeTheBufferEnded > 3) {
             Silence();
             TimeTheBufferEnded = 20;
-            Destroy(this);
+            if (OwnsEmitter) Destroy(gameObject);
+            else Destroy(this);
+        } else if (OwnsEmitter && SourceItem != null) {
+            transform.position = SourceItem.transform.position;
         }
     }
 }
@@ -486,7 +497,6 @@ public class MP3PlayerServerAudioStreamer : MP3PlayerAudioStreamPlayerBase {
 
         if (NetObjectRegistry.TryGetSyncInfo(source_syncid, out var si)) {
             if (!si.IsItem() || si.item.id != "mp3player" || !MP3MultiLibrary.Near(si.item, ScavPlayer.LocalPlayer)) return;
-            var go = si.go;
 
             reader.Get(out byte freq_index);
             if (freq_index >= AudioOpusEncoding.STANDART_FREQUENCIES.Length) return;
@@ -499,21 +509,12 @@ public class MP3PlayerServerAudioStreamer : MP3PlayerAudioStreamPlayerBase {
 
             MP3PlayerAudioStreamPlayerBase streamoutput;
             if (Net.IsServer) {
-                var monitorGo = go.transform.Find("mp3_host_monitor")?.gameObject;
-                if (monitorGo == null) {
-                    monitorGo = new GameObject("mp3_host_monitor");
-                    monitorGo.transform.SetParent(go.transform, false);
-                }
-                var monitor = monitorGo.GetComponent<MP3HostAudioMonitor>();
-                if (monitor == null) {
-                    try { monitor = monitorGo.AddComponent<MP3HostAudioMonitor>(); }
-                    catch (System.Exception e) { log.warn("[mp3] host monitor init failed: " + e); return; }
-                }
-                monitor.Item = si.item;
+                var monitor = MP3MultiLibrary.HostMonitor(si.item);
+                if (monitor == null) return;
                 monitor.NoteFrame();
                 streamoutput = monitor;
             } else {
-                streamoutput = go.GetOrAddComponent<MP3PlayerAudioStreamPlayer_ClientOnly>();
+                streamoutput = MP3MultiLibrary.ClientOutput(si.item);
             }
 
             if (!streamoutput.OpusDecode(freq, data, out var frame)) {

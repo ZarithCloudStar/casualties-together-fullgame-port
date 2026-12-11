@@ -47,9 +47,14 @@ IgnoredTypes.Add(componentType);
 }
 
 // this one object stays on.
-public static void Ignore(GameObject go) {
-if (go != null)
-IgnoredIds.Add(go.GetInstanceID());
+public static void Ignore(GameObject go) => RegisterIgnoredObject(go);
+
+internal static bool RegisterIgnoredObject(GameObject go) {
+if (go == null || !IgnoredIds.Add(go.GetInstanceID()))
+return false;
+if (go.GetComponent<ChunkSleepAnchor>() == null)
+go.AddComponent<ChunkSleepAnchor>();
+return true;
 }
 
 internal static void Watch(Component body) {
@@ -61,6 +66,11 @@ return;
 int id = go.GetInstanceID();
 if (ById.ContainsKey(id))
 return;
+#if FULLGAME
+// A restored pump child can still be inactive and waiting for Awake.
+if (Net.IsServer && body is BuildingEntity building && LifepodPumpSync.HasPump(go))
+LifepodPumpSync.KeepHostBuilding(building);
+#endif
 if (go.GetComponent<ChunkSleepAnchor>() == null)
 go.AddComponent<ChunkSleepAnchor>();
 Entry entry = new Entry { Id = id, Go = go };
@@ -72,10 +82,10 @@ internal static void Drop(GameObject go) {
 if (go == null)
 return;
 int id = go.GetInstanceID();
+IgnoredIds.Remove(id);
 if (!ById.TryGetValue(id, out Entry entry))
 return;
 ById.Remove(id);
-IgnoredIds.Remove(id);
 Unchunk(entry);
 int index = Entries.IndexOf(entry);
 if (index < 0)
@@ -324,6 +334,7 @@ entry.Placed = false;
 static void DropAt(int index) {
 Entry entry = Entries[index];
 ById.Remove(entry.Id);
+IgnoredIds.Remove(entry.Id);
 Unchunk(entry);
 int last = Entries.Count - 1;
 Entries[index] = Entries[last];

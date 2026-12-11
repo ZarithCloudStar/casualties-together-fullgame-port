@@ -22,7 +22,7 @@ internal static partial class EndingFlow {
         var effects = body.GetCoUtilsInstance();
         const string id = "localanestheticDownTorso";
         float remaining = effects.DurationOf(id);
-        // CancelAll restarts the coroutine every frame. Charge game time here
+        // CancelAll restarts the coroutine on each heal. Charge game time here
         // so repeated god healing cannot freeze the anesthetic's countdown.
         if (godAnesthesia.TryGetValue(effects, out var previous))
             remaining = Mathf.Max(0f, remaining - Mathf.Max(0f, Time.time - previous.time - Mathf.Max(0f, previous.remaining - remaining)));
@@ -57,10 +57,16 @@ internal static partial class EndingFlow {
         }
         if (action == EndingRequest.Surgery) {
             if (!State.surgeryReady) { Notice(p, "ending_surgery_invalid"); return; }
-            State.surgeon = Key(p);
-            if (!State.surgeryOperators.Contains(Key(p))) State.surgeryOperators.Add(Key(p));
-            Changed($"[ending] surgery operator={State.surgeon} patient={State.cargoOwner} mask={State.surgeryMask}");
+            string operatorId = Key(p);
+            if (State.surgeryOperators.Contains(operatorId)) return;
+            State.surgeon = operatorId;
+            State.surgeryOperators.Add(operatorId);
+            log.l($"[ending] surgery operator={State.surgeon} patient={State.cargoOwner} mask={State.surgeryMask}");
+            // Restore clears UI participation. Persist only the actual surgery milestones.
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             BroadcastEvent(EndingEvent.Surgery);
+            syncAt = Time.unscaledTime + 1f; // The broadcast already sent the authoritative state.
+            LogSurgeryStall("authorize", started);
             return;
         }
         if (!State.surgeryOperators.Contains(Key(p))) return;
@@ -110,11 +116,7 @@ internal static partial class EndingFlow {
         if (removed) Changed("[ending] absent surgery participants removed; shared progress retained");
     }
 
-    static partial void OpenSurgeryForOperator() {
-        if (!LocalSurgeon || KeyPlayer?.body == null || MinigameBase.main == null || MinigameBase.main.currentMinigame != null) return;
-        MinigameBase.main.StartMinigame(new CargoMinigame(KeyPlayer.body.limbs[2]), null);
-    }
-    internal static bool AllowCargoMinigame() => !Active || (LocalSurgeon && State.phase == EndingPhase.Surgery);
+    internal static bool AllowCargoMinigame() => !Active || (LocalSurgeon && surgeryPrefab != null);
 
     internal static void ConfigureCargo(CargoMinigame game) {
         if (!Active || !LocalSurgeon) return;

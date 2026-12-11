@@ -1,5 +1,6 @@
 using HarmonyLib;
 using CasualtiesTogetherUtils;
+using CasualtiesMultiplayerAPI;
 using System;
 using System.IO;
 using UnityEngine;
@@ -122,7 +123,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
     }
 
     public static string CompileRunSettings() {
-        string input = JsonConvert.SerializeObject(SaveSystem.DicToTupleList(runSettings), Formatting.None, new JsonSerializerSettings {
+        string input = JsonConvert.SerializeObject(SaveSystem.DicToTupleList(BattleRoyale.ResolveHostRunSettings(runSettings)), Formatting.None, new JsonSerializerSettings {
             ReferenceLoopHandling = ReferenceLoopHandling.Ignore,
             Formatting = Formatting.None
         });
@@ -141,11 +142,13 @@ public class WorldMP : CasualtiesTogetherSingleton {
     public static void ApplyRunSettings(in string base64) {
         ApplyRunSettings(ReadRunSettings(base64));
     }
-    public static void ApplyRunSettings(Dictionary<string, object> newRunSettings) {
+    public static void ApplyRunSettings(Dictionary<string, object> newRunSettings) => ApplyRunSettings(newRunSettings, 6);
+    internal static void ApplyRunSettings(Dictionary<string, object> newRunSettings, int presetIndex) {
         var oldset = runSettings;
+        newRunSettings = BattleRoyale.ResolveHostRunSettings(newRunSettings);
         if (PreRunScript.instance != null) {
             PreRunScript.instance.runSettings = newRunSettings;
-            PreRunScript.instance.currentPreset = 6;
+            PreRunScript.instance.currentPreset = BattleRoyale.HostPresetIndex(presetIndex);
             PreRunScript.instance.UpdateAllSettingDisplays();
         }
         WorldGeneration.runSettings = newRunSettings;
@@ -176,6 +179,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
     static bool mainmenu_is_screen_darkening = false;
     internal static bool IsMenuLoadPending => mainmenu_is_screen_darkening;
+
 
     internal static void CancelPendingMenuLoad() {
         if (!Util.IsInWorld()) mainmenu_is_screen_darkening = false;
@@ -301,16 +305,22 @@ public class WorldMP : CasualtiesTogetherSingleton {
     public static void LoadVanillaGeneratedWorld(bool loadsave = false) {
 #if FULLGAME
         if (loadsave && Net.IsServer && SaveSlots.Enabled && !SaveSlots.LoadPrepared) { SaveSlots.RequestLoad(); return; }
+        if (loadsave && SaveSlots.LoadPrepared && SaveSlots.WaitForPreviousWorldDisconnects()) return;
 #endif
         // Every world entry (host start, load, menu button) funnels through here,
         // so the "everyone picked a character" gate lives at this choke point.
-        if (!CharacterReadyGate.Allow(loadsave ? "LoadVanillaGeneratedWorld(load)" : "LoadVanillaGeneratedWorld(new)")) return;
+        if (!CharacterReadyGate.Allow(loadsave ? "LoadVanillaGeneratedWorld(load)" : "LoadVanillaGeneratedWorld(new)"
+#if FULLGAME
+            , !LoadReconnect.HostLoading
+#endif
+            )) return;
         _CheckIfCanLoadAWorld();
 #if FULLGAME
         // WaitLoad announces the run before the new scene reads its checkpoint.
         if (loadsave && Net.IsServer && SaveSlots.LoadPrepared)
             SaveSlots.ApplyPreparedSettings();
 #endif
+        BattleRoyale.EnsureHostParadise();
         // A loaded save owns the character of everyone it already knows about:
         // override whatever the lobby picked before the world is created.
         if (loadsave) {
@@ -407,6 +417,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
         if (world != null) {
             throw new Exception("Ur aready in the world cuh");
         }
+        BattleRoyale.EnsureHostParadise();
         mainmenu_is_screen_darkening = true;
         //if (current_instruction != null) {
         //    SetTutorialPlayerPrefs(current_instruction.tutorial);
@@ -446,6 +457,7 @@ public class WorldMP : CasualtiesTogetherSingleton {
 
 
     static internal IEnumerator Patched_GenerateWorld(WorldGeneration world) {
+        BattleRoyale.EnsureHostParadise();
         SessionLog.Event("WORLD GENERATION BEGIN", $"layer={world.biomeDepth} client={Net.IsClient}");
 #if FULLGAME
         if (Net.IsServer) {
@@ -457,6 +469,9 @@ public class WorldMP : CasualtiesTogetherSingleton {
         Layer10Spawn.Reset();
 #endif
         world.loadingObject.SetActive(value: true);
+#if FULLGAME
+        LoadReconnect.WorldLoadingStarted(world);
+#endif
         world.generatingWorld = true;
         SharedMain.LocalWorldIsGenerating = true;
         WorldGeneration_ApplyLayerModifiers_MultiplayerPatch.sent_to_clients = false;
@@ -1115,6 +1130,7 @@ static class WorldGeneration_Clear_InactiveBuildings {
         }
     }
 }
+
 
 
 

@@ -285,11 +285,12 @@ internal static partial class EndingFlow {
     static partial void ReceiveFlowEvent(EndingEvent kind, NetDataReader reader);
 
     internal static void Tick() {
-        if (!Active) { initialized = false; session = null; return; }
+        if (!Active) { ResetSurgeryUi(); initialized = false; session = null; return; }
         if (Net.IsServer && !ReferenceEquals(session, Net.ServerEntityManager)) {
+            ResetSurgeryUi();
             session = Net.ServerEntityManager; initialized = false; State = new();
         }
-        if (!Stable) return;
+        if (!Stable) { ResetSurgeryUi(); return; }
         if (!initialized && Net.IsServer) { initialized = true; State = new(); }
         if (!initialized) return;
         if (Net.IsServer && (State.hasCargo || State.cargoAcquiring || DuringEscape) && !SettlementLocked && State.phase != EndingPhase.Failed) {
@@ -314,6 +315,7 @@ internal static partial class EndingFlow {
             TickFlow();
             if (Time.unscaledTime >= syncAt) { syncAt = Time.unscaledTime + 1f; Publish(); }
         }
+        TickSurgeryUi();
     }
     static partial void CargoFailedInEscape();
 

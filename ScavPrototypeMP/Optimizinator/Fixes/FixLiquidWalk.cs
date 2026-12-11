@@ -1,4 +1,6 @@
 using HarmonyLib;
+using System.Collections.Generic;
+using UnityEngine;
 
 namespace KrokV5Optimization;
 
@@ -44,7 +46,7 @@ internal static class FixLiquidWalk
 	{
 		LiquidSanitize.Clean(__instance, "FixLiquidWalk.Has");
 		var stack = __instance.stack;
-		if (stack == null) {
+		if (stack == null || !LiquidSanitize.IsKnownId(id)) {
 			__result = false;
 			return false;
 		}
@@ -59,6 +61,27 @@ internal static class FixLiquidWalk
 		}
 		__result = false;
 		Hits++;
+		return false;
+	}
+
+	[HarmonyPatch(nameof(WaterContainerItem.CalculateDrain))]
+	[HarmonyPrefix]
+	static bool Drain(WaterContainerItem __instance, float amount, ref List<float> __result)
+	{
+		LiquidSanitize.Clean(__instance, "FixLiquidWalk.Drain");
+		var stack = __instance.stack;
+		float knownTotal = 0f;
+		bool hasUnknown = false;
+		foreach (var entry in stack)
+		{
+			if (LiquidSanitize.IsKnownId(entry.liquidId)) knownTotal += entry.amount;
+			else hasUnknown = true;
+		}
+		if (!hasUnknown) return true;
+		float ratio = knownTotal > 0f && LiquidSanitize.IsValidAmount(amount) ? Mathf.Min(1f, amount / knownTotal) : 0f;
+		__result = new List<float>(stack.Count);
+		foreach (var entry in stack)
+			__result.Add(LiquidSanitize.IsKnownId(entry.liquidId) ? entry.amount * ratio : 0f);
 		return false;
 	}
 

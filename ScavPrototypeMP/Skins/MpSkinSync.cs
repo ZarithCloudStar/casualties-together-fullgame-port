@@ -341,13 +341,12 @@ internal static class MpSkinSync {
             RequestExistingSkins(localNetwork);
         }
 
-        ApplyPending();
-
         if (Time.unscaledTime >= _nextReapply) {
             _nextReapply = Time.unscaledTime + 3f;
             if (SpriteReplacerPlugin.DownloadSkins) {
+                ApplyPending();
                 foreach (KeyValuePair<uint, MpSkinPackage> pair in Skins) {
-                    if (pair.Key == localNetwork) {
+                    if (pair.Key == localNetwork || Pending.ContainsKey(pair.Key)) {
                         continue;
                     }
 
@@ -1076,6 +1075,7 @@ internal static class MpSkinSync {
 
     private static void Reset() {
         SkinTrace.ClearProblems();
+        MpBody.ClearRemoteRejections();
         _handlers = false;
         _handlerErrorReported = false;
         _requested = false;

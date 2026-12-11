@@ -402,6 +402,9 @@ public static class Net {
         ushort msgId = 0;
         try {
             msgId = PortProtocol.ReadMessageId(reader);
+#if FULLGAME
+            if (LoadReconnect.Detached && msgId != (ushort)PortMsgId.CLIENT_LoadFailed) return;
+#endif
             if (Net.IsDedicatedServer) {
                 log.error($"SERVER: Net.InvokeClientMessage: msgId:{msgId} : UNEXPECTED LOOPBACK ON DEDICATED SERVER !!!!");
                 return;
@@ -432,7 +435,7 @@ public static class Net {
         try {
 
             try {
-                if (!Multiplayer.ValidateClientConnectIntroductionPacket(reader, ref userInfo, out string deny_reason, should_validate_name, privileged_user)) {
+                if (!Multiplayer.ValidateClientConnectIntroductionPacket(reader, ref userInfo, out string deny_reason, should_validate_name, privileged_user, authenticatedSteamId)) {
                     reject_reason = ( deny_reason);
                     return false;
                 }
@@ -446,12 +449,16 @@ public static class Net {
             //    return false;
             //}
 
-            if (!privileged_user) {
-
+            bool loadReturner = false;
+#if FULLGAME
+            loadReturner = userInfo.loadReturner != null;
+#endif
+            if (!privileged_user || loadReturner) {
                 if (
                     ScavPlayer.ClientIdToPlayerDict.Count()
 #if FULLGAME
-                    + (Util.GameIsFull() ? PendingCharacterAdmission.Count : 0)
+                    + (Util.GameIsFull() ? PendingCharacterAdmission.Count +
+                        LoadReconnect.ReservedSlots - (loadReturner ? 1 : 0) : 0)
 #endif
                     + 1 > Multiplayer.PLAYER_COUNT_LIMIT
                     //netmgr.ConnectedPeersCount + 1 > Multiplayer.PLAYER_COUNT_LIMIT
@@ -482,7 +489,11 @@ public static class Net {
                 }
 
                     string reject_reason2 = null;
-                if (!Multiplayer.AdditionalApprovalCheck(ref reader, userInfo.userName, ref reject_reason2, LobbyHostTransfer.CanReturnAfterTransfer(authenticatedSteamId))) {
+                bool returning = loadReturner || LobbyHostTransfer.CanReturnAfterTransfer(authenticatedSteamId);
+#if FULLGAME
+                returning |= Transport is TransportSteamworks steam && steam.CanResumeRecoveredSession(authenticatedSteamId);
+#endif
+                if (!Multiplayer.AdditionalApprovalCheck(ref reader, userInfo.userName, ref reject_reason2, returning)) {
                     reject_reason = (reject_reason2);
                     return false;
                 }
@@ -503,9 +514,28 @@ public static class Net {
 
 
 
-    internal static void QuiesceForApplicationQuit() { IsRunning = false; }
+    internal static void QuiesceForApplicationQuit() {
+        if (GamemodeManager.GetGamemode() is BattleRoyale battle)
+            battle.RestoreWarmupGodmode("application quit");
+        IsRunning = false;
+    }
 
-    public static void ShutdownReset() {
+    public static void ShutdownReset() => ShutdownReset(false);
+
+#if FULLGAME
+    internal static void RestartClientSessionForLoad() {
+        ShutdownReset(true);
+        TransportCreated(NetType.Client, false);
+        TryGetSteamTransport(out _);
+    }
+#endif
+
+    static void ShutdownReset(bool keepTransport) {
+        if (!keepTransport && GamemodeManager.GetGamemode() is BattleRoyale battle)
+            battle.RestoreWarmupGodmode("network reset");
+#if FULLGAME
+        if (!keepTransport) { SteamLobbyRecovery.Reset(); LoadReconnect.Reset(); }
+#endif
         bool wasRunning = IsRunning;
         bool wasClient = IsClient;
         if (wasRunning && wasClient) WorldMP.RememberDepartedClientObjects();
@@ -517,6 +547,8 @@ public static class Net {
         SkillSync.Reset();
 #if FULLGAME
         if (Util.GameIsFull()) {
+            ScavEntityTypesMap.ClearRejectedLesState();
+            SaveSlots.ClearPreviousWorldPeers();
             ClientStartupMessages.Reset();
             JoinModNotice.Reset();
             PendingCharacterAdmission.Reset();
@@ -525,6 +557,10 @@ public static class Net {
 #endif
         try {
 
+            if (!keepTransport && GamemodeManager.GetGamemode() is BattleRoyale) {
+                try { GamemodeManager.DeleteGamemode(); }
+                catch (Exception ex) { log.error($"Could not restore Battle Royale settings during network reset: {ex}"); }
+            }
             ClientEntityManager = null;
             ServerEntityManager = null;
 
@@ -571,7 +607,7 @@ public static class Net {
                 log.error("Net.ShutdownReset: Player Deletion: " + e.ToString());
             }
 
-            if (Transport != null) {
+            if (!keepTransport && Transport != null) {
                 try {
                     Transport.Shutdown();
                 } catch (Exception e) {
@@ -732,7 +768,13 @@ public static class Net {
         try {
             Transport?.Update();
 #if FULLGAME
-            if (Util.GameIsFull()) PendingCharacterAdmission.Tick();
+            if (Util.GameIsFull()) {
+                SteamLobbyRecovery.Tick();
+                LoadReconnect.Tick();
+                if (ScavEntityTypesMap.DisconnectAfterRejectedLesState()) return;
+                if (LoadReconnect.Detached || LoadReconnect.HoldClientSimulation) return;
+                PendingCharacterAdmission.Tick();
+            }
 #endif
             ClientEntityManager?.Update();
             // after this frame's physics. the marked object poses ship in the
@@ -940,7 +982,8 @@ public static class Net {
 
     public static void Client_Send(in DeliveryMethod delivery, in ReadOnlySpan<byte> data) { // TODO THIS IS TEMPORARY TO TEST, FOR OPTIMIZATION I'LL HAVE TO MAKE SPAN A DEFAULT!!
 #if FULLGAME
-        if (Util.GameIsFull() && ClientStartupMessages.TryDefer(delivery, data)) return;
+        if (Util.GameIsFull() && (LoadReconnect.Detached || LoadReconnect.HoldClientSimulation ||
+            ClientStartupMessages.TryDefer(delivery, data))) return;
 #endif
 #if !RELEASE
         Con.ConFailIfNotConnected();
@@ -1014,6 +1057,9 @@ public class TransportLiteNetLib : NetTransportBase, INetEventListener {
             MaxConnectAttempts = 9999999,
 #endif
             EnableStatistics = true,
+#if FULLGAME
+            UnconnectedMessagesEnabled = true,
+#endif
         };
     }
 
@@ -1146,13 +1192,16 @@ public class TransportLiteNetLib : NetTransportBase, INetEventListener {
 
 
         var newpeer = request.Accept();
+        if (newpeer == null) return;
 #if !RELEASE
         if (log.verbose) log.l($"{this.GetType().Name}: Accepted connection from: {newpeer}  name:{userInfo.userName}  color:{userInfo.color}");
 #endif
 
 #if FULLGAME
         if (Util.GameIsFull()) {
-            BeginCharacterAdmission(newpeer, userInfo);
+            if (userInfo.loadReturner is { } member) {
+                if (BeginCharacterAdmission(newpeer, userInfo)) LoadReconnect.Accepted(member);
+            } else BeginCharacterAdmission(newpeer, userInfo);
             return;
         }
 #endif
@@ -1170,6 +1219,38 @@ public class TransportLiteNetLib : NetTransportBase, INetEventListener {
     }
 
 #if FULLGAME
+    internal IPEndPoint LoadReconnectEndpoint => CLIENT_PEER == null
+        ? null : new IPEndPoint(CLIENT_PEER.Address, CLIENT_PEER.Port);
+
+    internal bool HasLoadPeer(ushort id, string name) =>
+        ClientIdToPeerDict.TryGet((knetid)id, out var peer) && peer.Tag is TagPlayerInfo tag && tag.intro.userName == name;
+
+    internal void DetachLoadPeer() {
+        var peer = CLIENT_PEER;
+        CLIENT_PEER = null;
+        if (peer == null) return;
+        var notice = new NetDataWriter();
+        notice.Put(LoadReconnect.DetachReason);
+        peer.Disconnect(notice);
+    }
+
+    internal bool ConnectLoadPeer(IPEndPoint address) {
+        CLIENT_PEER = NetManager.Connect(address, Multiplayer.GetClientConnectIntroductionPacket());
+        return CLIENT_PEER != null;
+    }
+
+    internal void SendLoadControl(NetDataWriter packet, IPEndPoint endpoint) =>
+        NetManager.SendUnconnectedMessage(packet, endpoint);
+
+    static string ReadLoadDisconnectReason(DisconnectInfo info) {
+        var data = info.AdditionalData;
+        if (data == null || data.AvailableBytes == 0) return null;
+        var copy = new NetDataReader(data.RawData, data.Position, data.Position + data.AvailableBytes);
+        try { return copy.TryGetString(out string reason) ? reason : null; }
+        catch (ArgumentException) { return null; }
+        catch (IndexOutOfRangeException) { return null; }
+    }
+
     internal bool BeginCharacterAdmission(NetPeer peer, Multiplayer.IntroductionPlayerInfo intro) {
         knetid temporaryId = 0;
         return PendingCharacterAdmission.Begin(peer, intro, 0, intro.userName,
@@ -1220,13 +1301,17 @@ public class TransportLiteNetLib : NetTransportBase, INetEventListener {
                 Net.InvokeServerMessage(plrId, reader);
             }
         } else {
-            Net.InvokeClientMessage(Net.SERVER_CLIENTID, reader);
+            if (peer == CLIENT_PEER) Net.InvokeClientMessage(Net.SERVER_CLIENTID, reader);
         }
     }
 
     void INetEventListener.OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType) {
 #if !RELEASE
         log.l($"{this.GetType().Name}.INetEventListener.OnNetworkReceiveUnconnected :IPEndPoint: {remoteEndPoint}, NetPacketReader: {reader}, UnconnectedMessageType: {messageType}");
+#endif
+#if FULLGAME
+        if (Util.GameIsFull() && messageType == UnconnectedMessageType.BasicMessage)
+            LoadReconnect.DirectControl(this, remoteEndPoint, reader);
 #endif
         if (Net.IsServer) {
             if (messageType == UnconnectedMessageType.Broadcast) {
@@ -1240,6 +1325,7 @@ public class TransportLiteNetLib : NetTransportBase, INetEventListener {
         if (log.verbose) log.l($"{this.GetType().Name}.INetEventListener.OnPeerConnected :peer: {peer}"); // it prints something like:  TransportLiteNetLib.INetEventListener.OnPeerConnected :peer: 127.0.0.1:51728
 #endif
         if (Net.IsClient) {
+            if (peer != CLIENT_PEER) return;
             SessionJoinLog.Success();
             Multiplayer.DoMultiplayerStatusMessageLog("Connected!  :3");
 
@@ -1256,7 +1342,13 @@ public class TransportLiteNetLib : NetTransportBase, INetEventListener {
 #endif
         var tttttt = Net.Type;
 #if FULLGAME
-        if (Util.GameIsFull()) PendingCharacterAdmission.Disconnect(peer);
+        if (Util.GameIsFull()) {
+            PendingCharacterAdmission.Disconnect(peer);
+            if (peer == CLIENT_PEER && LoadReconnect.ClientConnectionLost(ReadLoadDisconnectReason(disconnectInfo))) {
+                CLIENT_PEER = null;
+                return;
+            }
+        }
 #endif
 
         try {
@@ -1303,6 +1395,10 @@ public class TransportLiteNetLib : NetTransportBase, INetEventListener {
             }
 
             if (peer != null && peer.Tag != null && peer.Tag is TagPlayerInfo klpe) {
+#if FULLGAME
+                if (Net.IsServer && disconnectInfo.Reason == DisconnectReason.RemoteConnectionClose)
+                    LoadReconnect.MarkPlannedDetach(klpe.plr, ReadLoadDisconnectReason(disconnectInfo));
+#endif
                 if (klpe.plrId != 0 && ClientIdToPeerDict.TryGet(klpe.plrId, out var currentPeer) &&
                     ReferenceEquals(currentPeer, peer)) {
                     Net.RemoveServerPlayer(klpe.netPlayer);

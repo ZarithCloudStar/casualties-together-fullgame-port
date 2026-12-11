@@ -1,6 +1,7 @@
 #if FULLGAME
 using CasualtiesTogetherUtils;
 using HarmonyLib;
+using LiteEntitySystem;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
@@ -27,6 +28,11 @@ internal static class SaveSlots {
     static object loadingSession;
     static bool enteredLoadingWorld;
     static string saveName, writeDirectory;
+    static readonly Dictionary<knetid, NetPlayer> PreviousWorldPeers = new();
+    static ServerEntityManager previousWorldSession;
+    static double reconnectDeadline;
+    static int queuedSlot;
+    static bool peersClosed;
     internal static bool Busy { get; private set; }
     internal static int CommitSerial { get; private set; }
     internal static bool LoadPrepared => loading != 0;
@@ -105,14 +111,58 @@ internal static class SaveSlots {
             if (player?.ServerPlayerState != null) player.ServerPlayerState.loaded_save = false;
     }
     internal static void RequestLoad() {
-        if (!Net.IsServer || !Net.IsRunning || Util.IsInWorld() || Busy || LoadPrepared) return;
+        if (!Net.IsServer || !Net.IsRunning || Util.IsInWorld() || Busy || LoadPrepared || LoadReconnect.HostLoading) return;
         SaveSlotMenu.Open(true, (slot, name) => {
             try {
-                PrepareLoadSlot(slot);
-                log.l($"SLOTS: loading slot={slot} source={Store.Data(slot)} working={DirectoryPath}");
-                PreRunScript.instance.LoadRun(); // character admission and existing world/WS1 path
-            } catch (Exception ex) { loading = 0; Report("读档失败，原存档已保留。", ex); }
+                if (Net.IsHost) {
+                    if (!CharacterReadyGate.Allow("LoadRun")) return;
+                    queuedSlot = slot;
+                    if (WaitForPreviousWorldDisconnects()) return;
+                }
+                StartPreparedSlot(slot);
+            } catch (Exception ex) { CancelLoad(); Report("读档失败，原存档已保留。", ex); }
         });
+    }
+
+    static void StartPreparedSlot(int slot) {
+        PrepareLoadSlot(slot);
+        log.l($"SLOTS: loading slot={slot} source={Store.Data(slot)} working={DirectoryPath}");
+        PreRunScript.instance.LoadRun();
+    }
+
+    internal static void ClearPreviousWorldPeers() {
+        PreviousWorldPeers.Clear();
+        previousWorldSession = null;
+        reconnectDeadline = 0;
+    }
+
+    static bool StillConnected(KeyValuePair<knetid, NetPlayer> entry) =>
+        ReferenceEquals(Net.ServerEntityManager, previousWorldSession) &&
+        ReferenceEquals(previousWorldSession?.GetPlayer((byte)entry.Key.id), entry.Value);
+
+    internal static bool WaitForPreviousWorldDisconnects() {
+        if (!Net.IsHost || peersClosed || LobbyHostTransfer.AwaitingTransferredLoad) return false;
+        if (reconnectDeadline != 0) return true;
+        previousWorldSession = Net.ServerEntityManager;
+        var guests = ScavPlayer.ClientIdToPlayerDict.Values
+            .Where(player => player != null && !player.IsLocal && player.BasePlayer?.serverNetPlayer != null)
+            .ToArray();
+        foreach (var player in guests)
+            PreviousWorldPeers[player.playerId] = player.BasePlayer.serverNetPlayer;
+        LoadReconnect.Begin(guests);
+        if (PreviousWorldPeers.Count == 0) {
+            MarkPeersClosed();
+            return false;
+        }
+        reconnectDeadline = Time.realtimeSinceStartupAsDouble + 10;
+        log.l($"SLOTS: waiting for {PreviousWorldPeers.Count} old connection(s) to close");
+        return true;
+    }
+
+    static void MarkPeersClosed() {
+        ClearPreviousWorldPeers();
+        queuedSlot = 0;
+        peersClosed = true;
     }
 
     internal static Action ImportTransferredSlot(int slot, string source, string hostName) {
@@ -188,11 +238,42 @@ internal static class SaveSlots {
             LobbyHostTransfer.TransferredLoadCompleted(loading);
             log.l($"SLOTS: load completed slot={loading}");
         }
-        else Report("槽位读档未完整完成，未更改当前槽位。", null);
+        else {
+            Report("槽位读档未完整完成，未更改当前槽位。", null);
+        }
         loading = 0;
+        peersClosed = false;
+        LoadReconnect.SaveCompleted(success);
     }
-    internal static void CancelLoad() { loading = 0; enteredLoadingWorld = false; }
+    internal static void CancelLoad() {
+        loading = 0;
+        enteredLoadingWorld = false;
+        queuedSlot = 0;
+        peersClosed = false;
+        ClearPreviousWorldPeers();
+        CharacterReadyGate.CancelQueuedLoad();
+        WorldMP.CancelPendingMenuLoad();
+        LoadReconnect.FailHost();
+    }
     internal static void Tick() {
+        if (reconnectDeadline != 0) {
+            if (!Net.IsHost || !Net.IsRunning || !ReferenceEquals(previousWorldSession, Net.ServerEntityManager)) { CancelLoad(); return; }
+            if (PreviousWorldPeers.Any(StillConnected)) {
+                if (Time.realtimeSinceStartupAsDouble < reconnectDeadline) return;
+                log.warn("SLOTS: old connections did not close within the load drain deadline.");
+                CancelLoad();
+                return;
+            }
+            int slot = queuedSlot;
+            MarkPeersClosed();
+            log.l($"SLOTS: previous-world connections closed; resuming load slot={slot}");
+            try {
+                if (PreRunScript.instance == null) throw new InvalidOperationException("Load menu disappeared while closing old connections.");
+                if (slot != 0) StartPreparedSlot(slot);
+                else PreRunScript.instance.LoadRun();
+            } catch (Exception ex) { CancelLoad(); Report("恢复读档失败，原存档已保留。", ex); }
+            return;
+        }
         if (loading == 0) return;
         if (!Net.IsRunning || !Net.IsServer || !ReferenceEquals(loadingSession, Net.ServerEntityManager)) { CancelLoad(); return; }
         if (Util.IsInWorld()) enteredLoadingWorld = true;

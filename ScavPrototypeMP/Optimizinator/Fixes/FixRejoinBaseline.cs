@@ -52,6 +52,8 @@ internal static class FixRejoinBaseline
 			return;
 		if (!ScavPlayer.TryGetPlayerFromClientId(clientId, out ScavPlayer plr) || plr == null)
 			return;
+		if (plr.ServerPlayerState?.finished_worldgen != true)
+			return;
 		if (plr.body == null)
 		{
 			((MonoBehaviour)plr).StartCoroutine(WaitForBody(plr));
@@ -85,11 +87,11 @@ internal static class FixRejoinBaseline
 		var session = plr.BasePlayer?.serverNetPlayer;
 		if (session == null || !ReferenceEquals(Net.ServerEntityManager?.GetPlayer(key), session))
 			return;
-		if (!Pending.Contains(key))
-		{
-			Pending.Add(key);
-			Since[key] = Time.realtimeSinceStartup;
-		}
+		if (Pending.Contains(key))
+			return;
+		Pending.Add(key);
+		GearWatch.Remove(key);
+		Since.Remove(key);
 	}
 
 	// republish container bytes, then send the full baseline once gear has real parent ids.
@@ -106,7 +108,8 @@ internal static class FixRejoinBaseline
 			_nextPass = now + 0.25f;
 			// the picture he seats from is this refresh. gear has to be on the body before it.
 			for (int i = 0; i < Pending.Count; i++)
-				PlayerCheckpoint.ReclaimGear(Pending[i]);
+				if (Ready(Pending[i], out _))
+					PlayerCheckpoint.ReclaimGear(Pending[i]);
 			FixInvSync.Refresh();
 			bool settled = FixInvSync.GearSettled();
 			ServerEntityManager manager = Net.ServerEntityManager;
@@ -115,14 +118,22 @@ internal static class FixRejoinBaseline
 			{
 				for (int i = 0; i < Pending.Count; i++)
 				{
+					// One full baseline per pass. Sending three players' baselines
+					// in the same tick after a load bursts Steam's unreliable limit.
+					if (Sent.Count >= 1)
+						break;
 					byte key = Pending[i];
+					if (!Ready(key, out var plr))
+						continue;
 					if (!Since.TryGetValue(key, out float since))
-						since = now;
+					{
+						Since[key] = since = now;
+						OptimizerMain.Log?.LogInfo("[KrokV5Opt] baseline ready player=" + key + " tick=" + manager.Tick);
+					}
 					bool waited = now - since >= BaselineWait;
 					if (!settled && !waited)
 						continue;
-					if (!ScavPlayer.TryGetPlayerFromClientId(key, out var plr) || plr == null ||
-						!SendBaseline(manager, key, plr))
+					if (!SendBaseline(manager, key, plr))
 						continue;
 					Sent.Add(plr);
 					if (!settled && !GearWatch.Contains(key))
@@ -164,7 +175,22 @@ internal static class FixRejoinBaseline
 		}
 	}
 
-	// RequestFullBaseline is what the server treats as "send everything".
+	static bool Ready(byte key, out ScavPlayer plr)
+	{
+		if (!ScavPlayer.TryGetPlayerFromClientId(key, out plr) || plr == null || plr.body == null ||
+			plr.ServerPlayerState?.finished_worldgen != true)
+			return false;
+#if FULLGAME
+		// The first character frame is sent after the client finishes the
+		// native loading coroutine. FinishedWorldgen is only a spawn request.
+		return !Util.GameIsFull() ||
+			(plr.ServerPlayerState.spawn_placement_completed && plr.ServerPlayerState.is_loaded_in);
+#else
+		return true;
+#endif
+	}
+
+	// This repairs missing or stale state for current entities. It does not prune the client table.
 	static bool SendBaseline(ServerEntityManager manager, byte key, ScavPlayer plr)
 	{
 		NetPlayer player = manager.GetPlayer(key);

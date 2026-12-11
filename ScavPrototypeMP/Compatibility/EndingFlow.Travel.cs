@@ -98,7 +98,7 @@ internal static partial class EndingFlow {
             if (world.biomeDepth == 11) {
                 State.phase = EndingPhase.Laboratory;
                 world.cutsceneActive = false;
-                foreach (var p in Players()) if (p.body != null) { p.body.forceNoMovement = false; p.body.forceWalk = true; }
+                foreach (var p in Players()) RevivalControl.Queue(p, RevivalControl.Path.Laboratory);
                 Changed("[ending] all players entered laboratory");
             } else if (world.biomeDepth == 10 && !world.doingRegen) {
                 // A save made during the presentation replays it from the start.
@@ -129,10 +129,6 @@ internal static partial class EndingFlow {
             if (presentationWorld != world) BeginBreachPresentation();
         } else if (presentationWorld != null) {
             StopBreachPresentation();
-            if (State.phase != EndingPhase.Finished) {
-                world.cutsceneActive = false;
-                if (PlayerCamera.main?.body != null) PlayerCamera.main.body.forceNoMovement = false;
-            }
         }
         ApplyLaboratory();
     }

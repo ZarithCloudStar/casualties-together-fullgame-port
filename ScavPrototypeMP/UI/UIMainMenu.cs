@@ -358,6 +358,9 @@ GUILayout.EndHorizontal();
 
 static Vector2 scrollbullshit = Vector2.zero;
 public static void _GUI_DrawSideMenuWithPlayerList() {
+#if FULLGAME
+if (LoadReconnectLoading.BlocksInput) return;
+#endif
 if (!Net.IsRunning) return;
 // Lobby UI carries its own player/ready list; the floating side panel is
 // in-world only.
@@ -561,7 +564,7 @@ public static List<string> AllowedMods = new List<string> {
 internal static void _GUI_DrawMPMainMenu() {
 if (!mainmenu_open) return;
 #if FULLGAME
-if (Together.UI.P6.P6Screens.OwnsInput) return;
+if (LoadReconnectLoading.BlocksInput || Together.UI.P6.P6Screens.OwnsInput) return;
 #endif
 
 // 版本更新弹窗是模态的：打开时只画它，避免底下的按钮被同一次点击触发。
@@ -1318,6 +1321,14 @@ bool DrawRoomActionButton(string label, int column, params GUILayoutOption[] opt
     return useRoomActionGrid ? GUI.Button(GetRoomActionRect(column), label) : GUILayout.Button(label, options);
 }
 
+#if FULLGAME
+bool loadFailedRoom = Net.IsClient && LoadReconnect.Detached;
+if (loadFailedRoom) {
+GUILayout.Label(Lang.Get("load_reconnect_failed"));
+} else
+#else
+const bool loadFailedRoom = false;
+#endif
 if (Net.IsRunning && Net.IsConnecting) {
 GUILayout.Label(Lang.Get("mmct_connecting"));
 } else if (Net.IsRunning) {
@@ -1357,7 +1368,7 @@ GUILayout.Space(15 * GetMenuUIScale());
 
 
 #if FULLGAME
-if (Util.GameIsFull()) {
+if (Util.GameIsFull() && !loadFailedRoom) {
 LobbyCharacterPanel.DrawModMenuButton(bigheight);
 LobbyReadyUI.DrawHostStartButtons(bigheight);
 Together.UI.P6.P6GamemodeMenu.DrawButton(bigheight);
@@ -1379,7 +1390,7 @@ bool enabledBeforeDisconnect = GUI.enabled;
 if (Util.GameIsFull() && SaveCurrentLayerExit.IsSaving) GUI.enabled = false;
 #endif
 if (DrawRoomActionButton(Net.IsClient ?
-(Net.IsConnecting ?
+(Net.IsConnecting && !loadFailedRoom ?
 Lang.Get("mmct_disconnect_abort")
 : Lang.Get("mmct_disconnect"))
 : Lang.Get("mmct_disconnect_server"

@@ -5,27 +5,53 @@ using UnityEngine;
 public sealed class BodySkinBinding : MonoBehaviour {
     private readonly List<SkinSpriteReplacer> _replacers = new List<SkinSpriteReplacer>();
     private readonly List<SpriteRenderer> _renderers = new List<SpriteRenderer>();
+    private readonly HashSet<SpriteRenderer> _liveRenderers = new HashSet<SpriteRenderer>();
     private IReadOnlyDictionary<string, Sprite> _sprites;
     private IReadOnlyDictionary<string, Sprite> _package;
     private FacialExpression _remoteFace;
 
     internal string SetName { get; private set; }
 
-    internal bool MatchesRemote(Body body, IReadOnlyDictionary<string, Sprite> package, string name, FacialExpression face) {
-        if (!ReferenceEquals(_package, package) || _remoteFace != face || face == null ||
-            SetName != (name ?? "") || _replacers.Count != _renderers.Count)
+    internal bool RefreshRemote(Body body, IReadOnlyDictionary<string, Sprite> package, string name,
+        FacialExpression face, bool faceInitialized) {
+        if (!ReferenceEquals(_package, package) || _sprites == null || SetName != (name ?? ""))
             return false;
 
-        int index = 0;
+        _liveRenderers.Clear();
         foreach (var renderer in SkinArt.BodyRenderers(body)) {
-            if (renderer == null) continue;
-            if (index >= _renderers.Count || _renderers[index] != renderer)
-                return false;
-            var replacer = _replacers[index++];
-            if (replacer == null || !replacer.Active || !ReferenceEquals(replacer.Sprites, _sprites))
-                return false;
+            if (renderer != null) _liveRenderers.Add(renderer);
         }
-        return index == _renderers.Count;
+
+        int removed = 0, added = 0;
+        for (int i = _renderers.Count - 1; i >= 0; i--) {
+            var renderer = _renderers[i];
+            var replacer = _replacers[i];
+            if (renderer != null && replacer != null && replacer.Active &&
+                ReferenceEquals(replacer.Sprites, _sprites) && _liveRenderers.Remove(renderer))
+                continue;
+            if (replacer != null && ReferenceEquals(replacer.Sprites, _sprites)) replacer.Detach();
+            _renderers.RemoveAt(i);
+            _replacers.RemoveAt(i);
+            removed++;
+        }
+        foreach (var renderer in _liveRenderers) {
+            var replacer = SkinSpriteReplacer.Attach(renderer, _sprites, body);
+            replacer.Apply();
+            _renderers.Add(renderer);
+            _replacers.Add(replacer);
+            added++;
+        }
+        _liveRenderers.Clear();
+
+        bool faceChanged = face != _remoteFace || faceInitialized;
+        _remoteFace = face;
+        if (faceChanged && face != null) SpriteReplacerPlugin.ApplyReplacementToFace(face, _sprites);
+        if (added != 0 || removed != 0 || faceChanged) {
+            SkinTrace.Event("bind-update", $"set={SetName} added={added} removed={removed} face={faceChanged} " + SkinTrace.BodyState(body));
+            WoundViewIntegration.RefreshForBody(body);
+            WearableSkinBinding.RefreshBody(body);
+        }
+        return true;
     }
 
     internal void Bind(Body body, IReadOnlyDictionary<string, Sprite> sprites, string setName) => Bind(body, sprites, setName, sprites);

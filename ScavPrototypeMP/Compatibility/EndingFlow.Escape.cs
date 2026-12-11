@@ -140,9 +140,7 @@ internal static partial class EndingFlow {
             roomApplied = true;
             StartSurgeryPresentation();
         }
-        if (kind == EndingEvent.Surgery) OpenSurgeryForOperator();
     }
-    static partial void OpenSurgeryForOperator();
 
     static void StartEscapePresentation() {
         var lab = EndLabScript.instance;
@@ -257,7 +255,6 @@ internal static partial class EndingFlow {
         // existing party repeatedly while they move or perform surgery.
         if (!roomApplied && (State.phase == EndingPhase.Surgery || State.phase == EndingPhase.Escaping)) ApplyEscapeEvent(EndingEvent.Door);
         PlayerCamera.main.blockItemUsage = false;
-        if (LocalSurgeon && State.phase == EndingPhase.Surgery) OpenSurgeryForOperator();
     }
     static partial void LabEscapeVisuals(EndLabScript lab) {
         lab.timerUi.enabled = State.phase == EndingPhase.Surgery;

@@ -33,6 +33,9 @@ Plugin.log.LogInfo($"MethodType.Getter  is working: {new StackTrace()}");
 
 
 public static void Postfix(AdaptiveButton __instance, ref bool __result) {
+#if FULLGAME
+if (LoadReconnectLoading.BlocksInput) __result = true;
+#endif
 if (Con.IsConsoleOpen()) {
 __result = true;
 }
@@ -419,6 +422,9 @@ var button = MP_LINK_BUTTON.GetComponent<UnityEngine.UI.Button>();
 button.onClick.RemoveAllListeners();
 button.onClick.SetPersistentListenerState(0, UnityEngine.Events.UnityEventCallState.Off);
 button.onClick.AddListener(() => {
+#if FULLGAME
+if (LoadReconnectLoading.BlocksInput) return;
+#endif
 if (UIBullshit.main == null || (UIMainMenu.IsOpen() && UIMainMenu.current_tab == UIMainMenu.menutab_about) || Con.IsConsoleOpen()) {
 PreRunScript.OpenURL(Constants.OG_DOWNLOAD_URL);
 } else {
@@ -470,6 +476,9 @@ rt2.offsetMin = Vector2.zero;
 rt2.offsetMax = Vector2.zero;
 
 button2.onClick.AddListener(() => {
+#if FULLGAME
+if (LoadReconnectLoading.BlocksInput) return;
+#endif
 if (!UIMainMenu.CoreLibLoaded) {
 UIMainMenu.ApplyMpMenuButton(false);
 return;
@@ -514,6 +523,7 @@ log.error("Skin menu button align: " + alignEx);
 
 #if FULLGAME
 MenuBigpackHotspot.Ensure();
+LoadReconnectLoading.RefreshModUi();
 #endif
 main.SendMessage("UIManager_OnMainMenuLoad", SendMessageOptions.DontRequireReceiver);
 
@@ -529,9 +539,15 @@ public static bool IsServerGameplayPaused => (!Util.IsInPauseMenuOrMainMenu() &&
 float _nextMenuButtonTry;
 
 void Update() {
+#if FULLGAME
+LoadReconnectLoading.RefreshModUi();
+#endif
 
 if (modPauseTextObj != null) {
 var shouldDoPause = IsServerGameplayPaused;
+#if FULLGAME
+shouldDoPause &= !LoadReconnectLoading.BlocksInput;
+#endif
 modPauseTextObj.SetActive(shouldDoPause);
 }
 

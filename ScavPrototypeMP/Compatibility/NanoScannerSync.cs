@@ -187,13 +187,18 @@ internal static class NanoScannerSync
             Net.CreateWriter(PortMsgId.SERVER_RequestNanoScannerState));
     }
 
-    private static void SendState()
+    private static void SendState(knetid? recipient = null)
     {
         if (!Net.IsServer) return;
         var writer = Net.CreateWriter(PortMsgId.CLIENT_NanoScannerState);
         writer.Put(ownerSteamId);
         writer.Put((byte)(IsUsed ? 1 : 0));
-        Net.Server_SendToClients(DeliveryMethod.ReliableOrdered, writer, ServerMain.AllClientIds);
+        // This is a CLIENT receiver; sending it to the host makes the host log
+        // "I AM HOST, I CANT DO THIS SHIT" on every state update.
+        if (recipient is knetid client)
+            Net.Server_SendTo(DeliveryMethod.ReliableOrdered, writer, client);
+        else
+            Net.Server_SendToClients(DeliveryMethod.ReliableOrdered, writer, ServerMain.AllClientIdsExceptHost);
     }
 
     private static void Alert(Body body, string key)
@@ -214,9 +219,10 @@ internal static class NanoScannerSync
     }
 
     [ServerReceiver((ushort)PortMsgId.SERVER_RequestNanoScannerState)]
-    static void ServerStateRequest(knetid _, NetDataReader __)
+    static void ServerStateRequest(knetid client, NetDataReader _)
     {
-        SendState();
+        if (ServerMain.AllClientIdsExceptHost.Contains(client))
+            SendState(client);
     }
 
     [ClientReceiver((ushort)PortMsgId.CLIENT_NanoScannerState)]

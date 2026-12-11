@@ -38,7 +38,7 @@ protected virtual float PrebufferLatency => PREBUFFER_LATENCY;
 protected virtual bool RequireBufferedSamples => false;
 public int MIN_SAMPLECOUNT_PREBUFFERED => (int)(PrebufferLatency * (float)clip.frequency);
 internal int PlaybackUnderruns { get; private set; }
-internal int BufferedSamples => audioSource.isPlaying ? vc_buffered_amount : vc_buffer.Count;
+internal int BufferedSamples => audioSource != null && audioSource.isPlaying ? vc_buffered_amount : vc_buffer.Count;
 
 internal int SAMPLE_RATE => clip.frequency;
 internal int FRAME_SIZE => Voicechat.CalculateFrameSizeForSamplerate(SAMPLE_RATE);
@@ -87,7 +87,10 @@ opus_decoder = new OpusDecoder(sample_rate, 1, false);
 
 public bool OpusDecode(ushort samplerate, byte[] data, //ushort data_len,
 out float[] voicedata) {
-SetSamplerate(samplerate);
+if (!SetSamplerate(samplerate)) {
+voicedata = Array.Empty<float>();
+return false;
+}
 EnsureOpusDecoder();
 
 int decoded_blob_size = opus_decoder.Decode(data, data.Length, opus_decode_buffer, FRAME_SIZE // data_len
@@ -343,7 +346,14 @@ SetSamplerate(Voicechat.DEFAULT_SAMPLE_RATE);
 // clearing here discarded the audio received in that frame.
 
 
-protected void SetSamplerate(ushort newrate) {
+bool reportedMissingAudio;
+
+protected bool SetSamplerate(ushort newrate) {
+if (audioSource == null) {
+if (!reportedMissingAudio) log.warn($"[stream-audio] source not ready for {name}");
+reportedMissingAudio = true;
+return false;
+}
 newrate = Voicechat.GetClosestSamplerate(newrate);
 
 if (clip != null) {
@@ -355,13 +365,20 @@ clip = null;
 vc_buffer.Clear();
 vc_buffer = new(newrate);
 } else {
-return;
+return true;
 }
 }
 
 sample_rate = newrate;
 clip = AudioClip.Create("VOICE_CHAT_CLIP_" + this.name, newrate * 2, 1, newrate, false);
+if (clip == null) {
+if (!reportedMissingAudio) log.warn($"[stream-audio] clip not ready for {name} at {newrate} Hz");
+reportedMissingAudio = true;
+return false;
+}
+reportedMissingAudio = false;
 audioSource.clip = clip;
+return true;
 }
 
 
@@ -462,6 +479,7 @@ float[] _silenceSamples;
 
 protected void Update() {
 
+if (audioSource == null || clip == null) return;
 if (SharedMain.LocalWorldIsGenerating) {
 StopPlayback();
 vc_buffer.Clear();
@@ -526,19 +544,23 @@ StopPlayback();
 
 
 
-void OnDestroy() {
-if (audioSource != null && gameObject != audioSource.gameObject)
+protected void CleanupAudioOutput() {
+if (audioSource != null && gameObject != audioSource.gameObject) {
 Destroy(audioSource.gameObject);
-if (lowpass != null)
-Destroy(lowpass);
-if (audioSource != null)
-Destroy(audioSource);
-
-if (clip != null)
-Destroy(clip);
-
-
+} else {
+// AudioLowPassFilter requires the AudioSource on the same object.
+if (lowpass != null) Destroy(lowpass);
+if (audioSource != null) Destroy(audioSource);
 }
+if (clip != null) Destroy(clip);
+lowpass = null;
+audioSource = null;
+clip = null;
+opus_decoder?.Dispose();
+opus_decoder = null;
+}
+
+void OnDestroy() => CleanupAudioOutput();
 
 public bool last_blob_was_last = false;
 double last_blob_receive_time;
@@ -546,7 +568,7 @@ double last_blob_receive_time;
 bool _warnedTooMuchSamples = false;
 public void ReceiveVoiceBlob(ushort freq, in float[] data, in bool is_not_last) {
 
-SetSamplerate(freq);
+if (!SetSamplerate(freq)) return;
 TimeTheBufferEnded = 0;
 cur_volume_output = Voicechat.GetFrameMaxVol(data) ;
 

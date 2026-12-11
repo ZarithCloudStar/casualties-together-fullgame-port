@@ -12,6 +12,7 @@ namespace Together;
 public sealed class MP3PlayerClientAudioStreamer : MonoBehaviour {
     internal uint Token { get; private set; }
     knetid syncId;
+    Item item;
     AudioClip localClip;
     AudioOpusEncoding encoder;
     MP3PlayerAudioStreamPlayer_ClientOnly localOutput;
@@ -24,8 +25,8 @@ public sealed class MP3PlayerClientAudioStreamer : MonoBehaviour {
     readonly float[] frame = new float[960]; // 20 ms at 48 kHz, matching the decoder frame size.
     float[] input;
 
-    internal void Begin(knetid item, uint token, MP3Track track) {
-        syncId = item; Token = token;
+    internal void Begin(knetid id, uint token, MP3Track track, Item source) {
+        syncId = id; Token = token; item = source;
         StartCoroutine(Load(track));
     }
     IEnumerator Load(MP3Track track) {
@@ -51,15 +52,16 @@ public sealed class MP3PlayerClientAudioStreamer : MonoBehaviour {
         if (localClip == null || localClip.channels <= 0 || localClip.frequency <= 0 || localClip.samples <= 0) { Fail(); yield break; }
         encoder = new AudioOpusEncoding();
         localOutput = gameObject.AddComponent<MP3PlayerAudioStreamPlayer_ClientOnly>();
+        localOutput.SourceItem = item;
         input = new float[((int)Math.Ceiling(frame.Length * (double)localClip.frequency / Rate) + 2) * localClip.channels];
         loaded = true; due = Time.unscaledTime;
     }
     void Update() {
-        if (cancelled) { Destroy(this); return; }
-        var item = GetComponent<Item>();
+        if (cancelled) return;
         if (!MP3MultiLibrary.Enabled || SharedMain.LocalWorldIsGenerating || item == null || item.condition <= 0 || !MP3MultiLibrary.Near(item, ScavPlayer.LocalPlayer)) {
             Finish(false); return;
         }
+        transform.position = item.transform.position;
         if (!loaded) return;
         if (drainUntil > 0) {
             if (Time.unscaledTime >= drainUntil) Finish(false);
@@ -105,9 +107,13 @@ public sealed class MP3PlayerClientAudioStreamer : MonoBehaviour {
     }
     void Finish(bool failed) {
         if (!notified) { notified = true; MP3MultiLibrary.EndLocal(syncId, Token, failed); }
-        Cancel(); Destroy(this);
+        Stop();
     }
-    internal void Cancel() {
+    internal void Stop() {
+        Cancel();
+        Destroy(gameObject);
+    }
+    void Cancel() {
         if (cancelled) return;
         cancelled = true;
         StopAllCoroutines();
@@ -116,5 +122,8 @@ public sealed class MP3PlayerClientAudioStreamer : MonoBehaviour {
         if (localClip != null) { Destroy(localClip); localClip = null; }
         encoder?.Dispose(); encoder = null;
     }
-    void OnDestroy() { Cancel(); }
+    void OnDestroy() {
+        Cancel();
+        MP3MultiLibrary.ForgetClientSource(syncId, this);
+    }
 }

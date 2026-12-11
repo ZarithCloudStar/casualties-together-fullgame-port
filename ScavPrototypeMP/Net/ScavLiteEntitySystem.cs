@@ -90,11 +90,55 @@ public sealed class ScavEntityTypesMap : EntityTypesMap {
         }
     }
 
+    static float nextLesDiagnostic;
+#if FULLGAME
+    static ClientEntityManager rejectedClientManager;
+
+    internal static void ClearRejectedLesState() => rejectedClientManager = null;
+
+    internal static bool DisconnectAfterRejectedLesState() {
+        var rejected = rejectedClientManager;
+        if (rejected == null || !ReferenceEquals(rejected, Net.ClientEntityManager)) return false;
+        try { Multiplayer.ShutdownNetwork(); }
+        finally {
+            // ShutdownNetwork asks Unity to return to the menu before invoking
+            // ShutdownReset. A missing scene object must not leave LES live.
+            if (ReferenceEquals(rejected, Net.ClientEntityManager)) Net.ShutdownReset();
+            Multiplayer.DoMultiplayerStatusMessageError("世界实体同步数据异常，请重新连接。 / Invalid world entity state. Please reconnect.");
+        }
+        return true;
+    }
+#endif
+
     [ClientReceiver((byte)NetmsgId.LiteEntitySystem)]
     static void ClientReceiver__LiteEntitySystem(knetid _, LiteNetLib.Utils.NetDataReader reader) {
         reader.SkipBytes(-sizeof(byte));
         var bytes = reader.GetRemainingBytes();
-        var result = Net.ClientEntityManager.Deserialize(bytes);
+#if FULLGAME
+        if (LoadReconnect.DeferLes(bytes)) return;
+#endif
+        ReceiveLesBytes(bytes);
+    }
+
+    internal static void ReceiveLesBytes(byte[] bytes) {
+        var manager = Net.ClientEntityManager;
+        if (manager == null || bytes.Length < 2) return;
+#if FULLGAME
+        if (ReferenceEquals(rejectedClientManager, manager)) return;
+        DeserializeResult result;
+        try { result = manager.Deserialize(bytes); }
+        catch (InvalidLesStateException ex) {
+            rejectedClientManager = manager;
+            log.warn($"[LES receive] rejected state {ex.Message} packetBytes={bytes.Length} serverTick={manager.ServerTick} entities={manager.EntitiesCount}; reconnect required");
+            return;
+        }
+#else
+        var result = manager.Deserialize(bytes);
+#endif
+        if (result != DeserializeResult.Done && Time.realtimeSinceStartup >= nextLesDiagnostic) {
+            nextLesDiagnostic = Time.realtimeSinceStartup + 2f;
+            log.warn($"[LES receive] result={result} bytes={bytes.Length} tick={manager.ServerTick} entities={manager.EntitiesCount} loading={SharedMain.LocalWorldIsGenerating} body={ScavPlayer.LocalPlayer?.body != null}");
+        }
     }
 
 
@@ -1037,7 +1081,7 @@ public class SyncInfo : PredictableEntityLogic {
                 WriteObjectIntoPacket();
             }
         }
-        lastUpdateTick = (ushort)(Net.ServerTick - 1);
+        lastUpdateTick = (ushort)((IsClient ? ClientManager.ServerTick : Net.ServerTick) - 1);
         useIgnoreArmed = false;
     }
 
@@ -1529,6 +1573,9 @@ public class SyncInfo : PredictableEntityLogic {
         container_data1.Value = ItemSync.OfflineStored;
     }
 
+    float loosePublishUntil;
+    internal bool HasRecentLooseTransition => container_data1.Value == 0 && Time.unscaledTime < loosePublishUntil;
+
     internal void WriteContainerInfo() {
         if (Net.IsServer && NetObjectRegistry.IsSaveStateItem(go)) {
             StoreOffline();
@@ -1558,6 +1605,10 @@ public class SyncInfo : PredictableEntityLogic {
         }
         container_netId.Value = ici.knetid;
         container_ver.Value = ici.knetid.id == 0 ? (byte)0 : ici.containerVer;
+        if (Net.IsServer && container_data1.Value != 0 && ici.containerExtraData1 == 0) {
+            loosePublishUntil = Time.unscaledTime + 1f;
+            if (log.verbose) log.l($"[drop] host released sync={syncId}:{Version} from={container_data1.Value} tick={Net.ServerTick} pos={liveItem.transform.position}");
+        }
         container_data1.Value = ici.containerExtraData1;
         if (Net.IsServer)
             HeldSeat.KeepSlot(this);
@@ -2205,7 +2256,7 @@ public class SyncInfo : PredictableEntityLogic {
             }
             if (CraftCommit.SkipSeenLiquids(syncId))
                 return;
-            wci.stack.Clear();
+            LiquidSanitize.ClearMapped(wci);
             for (int i = 0; i < _liquidStack.Count; i++) {
                 var liquid = _liquidStack[i];
 
@@ -2528,6 +2579,8 @@ public class SyncInfo : PredictableEntityLogic {
                     ItemSync.DetachToWorld(item);
                     _position.Value = loosePose;
                     _rotation.Value = looseRot;
+                    if (log.verbose)
+                        log.l($"[drop] client detached sync={syncId}:{Version} tick={Net.ServerTick} pos={loosePose} active={item != null && item.gameObject.activeInHierarchy}");
                 }
                 // dropitem can leave it in their slot. sim stays off and the overlap never sees it, so ctrl and a hover miss a visible item.
                 // a loose copy with the quiet already gone is the same: the rigidbody is still asleep.
@@ -3682,13 +3735,18 @@ public class LESKrokNetServerPeer : AbstractNetPeer {
             tsteam.FlushNagle(plrId);
         }
     }
-    public override void SendReliableOrdered(ReadOnlySpan<byte> data) {
+    public override void SendReliableOrdered(ReadOnlySpan<byte> data) =>
         Net.Server_SendTo(DeliveryMethod.ReliableOrdered, data, plrId);
-    }
-    public override void SendUnreliable(ReadOnlySpan<byte> data) { 
-        Net.Server_SendTo(DeliveryMethod.Unreliable, data, plrId); 
-    }
-    public override int GetMaxUnreliablePacketSize() => 1000;
+    public override void SendUnreliable(ReadOnlySpan<byte> data) =>
+        Net.Server_SendTo(DeliveryMethod.Unreliable, data, plrId);
+    // Preserve the Fullgame packet budget used by 5.5.8test2.
+    internal static int UnreliablePacketSize =>
+#if FULLGAME
+        Util.GameIsFull() ? 985 : 1000;
+#else
+        1000;
+#endif
+    public override int GetMaxUnreliablePacketSize() => UnreliablePacketSize;
     public override string ToString() => $"{this?.GetType().Name} - {DebugHelp.GetPlayerFullDebugString(plrId)}";
 }
 public class LESKrokNetClientPeer : AbstractNetPeer {
@@ -3705,7 +3763,7 @@ public class LESKrokNetClientPeer : AbstractNetPeer {
     }
     public override void SendReliableOrdered(ReadOnlySpan<byte> data) => Net.Client_Send(DeliveryMethod.ReliableOrdered, data);
     public override void SendUnreliable(ReadOnlySpan<byte> data) => Net.Client_Send(DeliveryMethod.Unreliable, data);
-    public override int GetMaxUnreliablePacketSize() => 1000;
+    public override int GetMaxUnreliablePacketSize() => LESKrokNetServerPeer.UnreliablePacketSize;
     public override string ToString() => this.GetType().Name;
 }
 

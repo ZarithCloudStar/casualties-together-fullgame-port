@@ -293,7 +293,8 @@ public static class SaveSystem_LoadGame_MultiplayerPatch {
     }
 
     private static Dictionary<string, object> DecodeRunSettings(JToken saved) {
-        if (Net.IsRunning) return RunSettingsCodec.DecodeSaved(saved);
+        if (Net.IsRunning)
+            return CasualtiesMultiplayerAPI.BattleRoyale.ResolveHostRunSettings(RunSettingsCodec.DecodeSaved(saved));
         return SaveSystem.TupleListToDic(saved.ToObject<List<(string, string)>>());
     }
 

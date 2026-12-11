@@ -11,6 +11,16 @@ internal static class MpBody {
     private static Body _localBody;
     private static float _nextRefresh;
     private static bool _needsApply;
+    private static readonly Dictionary<uint, string> RemoteRejections = new();
+
+    internal static void ClearRemoteRejections() => RemoteRejections.Clear();
+
+    static bool ReportRemoteRejection(uint network, uint player, string detail) {
+        if (RemoteRejections.TryGetValue(network, out var previous) && previous == detail) return false;
+        RemoteRejections[network] = detail;
+        SkinTrace.Event("apply-remote-reject", SkinTrace.Ids(network, player) + " " + detail);
+        return true;
+    }
 
     internal static bool IsActive {
         get {
@@ -442,27 +452,19 @@ internal static class MpBody {
 
         Body body = ResolveRemoteBody(networkClientId, playerId);
         if (body == null) {
-            SkinTrace.Event("apply-remote-wait", SkinTrace.Ids(networkClientId, playerId)
-                + " reason=no-body set=" + (setName ?? "-")
-                + " " + SkinTrace.SlotSummary(setName, sprites, species));
             return false;
         }
 
         // refuse cross-body paints when the resolved NetBody.netId disagrees with the package key
         uint resolvedNet = GetNetworkIdForBody(body);
         if (networkClientId != 0 && resolvedNet != 0 && resolvedNet != networkClientId) {
-            SkinTrace.Event("apply-remote-reject", SkinTrace.Ids(networkClientId, playerId)
-                + " reason=net-mismatch resolvedNet=" + resolvedNet
+            ReportRemoteRejection(networkClientId, playerId, "reason=net-mismatch resolvedNet=" + resolvedNet
                 + " set=" + (setName ?? "-")
                 + " " + SkinTrace.BodyState(body));
             return false;
         }
 
         if (!IsBodyFullyReady(body)) {
-            SkinTrace.Event("apply-remote-wait", SkinTrace.Ids(networkClientId, playerId)
-                + " reason=incomplete set=" + (setName ?? "-")
-                + " " + SkinTrace.BodyState(body)
-                + " " + SkinTrace.SlotSummary(setName, sprites, species));
             return false;
         }
 
@@ -476,21 +478,20 @@ internal static class MpBody {
         }
         // an experiment pack aliased onto a dune/milky body mixes that skin with the one already there.
         if (liveSpecies != bodySpecies) {
-            SkinTrace.Event("apply-remote-reject", SkinTrace.Ids(networkClientId, playerId)
-                + " reason=species wireSpecies=" + species
+            if (ReportRemoteRejection(networkClientId, playerId, "reason=species wireSpecies=" + species
                 + " bodySpecies=" + bodySpecies
                 + " set=" + (setName ?? "-")
-                + " " + SkinTrace.BodyState(body));
-            ResetBodyToStock(body);
+                + " body=" + body.GetInstanceID()))
+                ResetBodyToStock(body);
             return false;
         }
+        RemoteRejections.Remove(networkClientId);
 
         FacialExpression face = FindFace(body);
         BodySkinBinding binding = body.GetComponent<BodySkinBinding>();
         if (binding == null) {
             binding = body.gameObject.AddComponent<BodySkinBinding>();
-        } else if (!faceInitialized && binding.MatchesRemote(body, sprites, setName, face)) {
-            // A periodic retry can see the same skin and renderer rig indefinitely.
+        } else if (binding.RefreshRemote(body, sprites, setName, face, faceInitialized)) {
             return true;
         }
 

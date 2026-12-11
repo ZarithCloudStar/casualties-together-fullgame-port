@@ -1,4 +1,5 @@
 using CasualtiesTogetherUtils;
+using CasualtiesMultiplayerAPI;
 using HarmonyLib;
 using LiteNetLib;
 using System;
@@ -60,29 +61,11 @@ if (og_timegone == 0f) {
 timeGone = 0f;
 } else {
 
-//OG: RadiationLine.Update V5t5
-float line_fullspeed = 1.5f;
-const float line_slowspeed = 0.2f;
-
-
-if (ServerMain.CheckIfShouldStartRadlineForStragglers(2) && !someone_is_getting_fried) {
-line_fullspeed *= 1.7f;
-}
-
-if (Multiplayer.rules.DisableSleep) {
-// this will not slow down with disabled sleep
-timeGone += Time.deltaTime * 1f * line_fullspeed;
-} else {
-//OG: RadiationLine.Update
-timeGone += Time.deltaTime * (ServerMain.CheckIfEveryoneAliveIsActuallyConscious() ? 1f : line_slowspeed) * line_fullspeed;
-}
-
-
-if (timeGone > timeGone_limit) {
-timeGone = timeGone_limit;
-}
-
-line.timeGone = (timeGone);
+bool stragglers = ServerMain.CheckIfShouldStartRadlineForStragglers(2) && !someone_is_getting_fried;
+bool fullSpeed = Multiplayer.rules.DisableSleep || ServerMain.CheckIfEveryoneAliveIsActuallyConscious();
+timeGone = BattleRoyaleBalance.AdvanceLine(timeGone, Time.deltaTime, timeGone_limit, fullSpeed, stragglers);
+line.timeGone = timeGone;
+line.transform.position = Vector3.up * (WorldGeneration.world.halfHeight - timeGone - Mathf.Sin(timeGone * .66f) * 3f);
 
 foreach (var bodynpc in NetBody.all_instances) {
 var body = bodynpc.body;
@@ -98,6 +81,8 @@ float a = body.transform.position.y - line.transform.position.y;
 if (Multiplayer.rules.RadlineExtraDamage) {// mp: faster killing death stragglers
 if (a > 40f || (!body.conscious && !body.sleeping)) {
 body.brainHealth -= Time.deltaTime * Mathf.Clamp((100 - body.brainHealth) * 0.3f, 1, 30); // layerTimeSpent
+if (!body.alive && Net.IsServer && GamemodeManager.GetGamemode() is BattleRoyale)
+    bodynpc.OnDamageEvent(new BodyDamageEvent(BodyDamageEvent.DamageEventType.Environment, bodynpc));
 body.GetHead().pain += Time.deltaTime;
 }
 if (a > 20f) {
@@ -1267,6 +1252,13 @@ groundBleed.GetOrAddComponent<_BleedParticleStartTrackerComponent>();
 public static class ScavGameStartPatch {
 public static bool starting_game = false;
 
+#if FULLGAME
+static void Postfix(ref IEnumerator __result) {
+    if (__result != null && LoadReconnect.HostLoading)
+        __result = LoadReconnect.GuardHostLoad(__result);
+}
+#endif
+
 
 static bool Prefix(PreRunScript __instance, ref IEnumerator __result, bool __runOriginal) {
 
@@ -1277,6 +1269,9 @@ if (!__runOriginal) return false;
 if (Net.IsRunning) {
 
 if (starting_game) {
+#if FULLGAME
+if (!LoadReconnect.Returning)
+#endif
 Multiplayer.DoMultiplayerStatusMessageLog("Client is starting game by request of server.");
 
 starting_game = false;

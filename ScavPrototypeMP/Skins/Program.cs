@@ -228,6 +228,12 @@ public class SpriteReplacerPlugin : MonoBehaviour {
 
     private static void OnSceneLoaded(Scene scene, LoadSceneMode mode) {
         SyncSpeciesCache();
+#if FULLGAME
+        if (mode == LoadSceneMode.Single && LoadReconnectLoading.BlocksInput) {
+            SkinCatalogBrowser.CloseForSceneDuringLoad();
+            SkinMenuUI.ResetForSceneDuringLoad();
+        }
+#endif
         SkinMenuUI.EnsureCanvas();
         SkinMenuUI.SetVisible(false);
         ApplyToAll();
@@ -243,6 +249,9 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         private static bool _mpTickError;
 
         private void Update() {
+#if FULLGAME
+            LoadReconnectLoading.RefreshModUi();
+#endif
             SkinMenuUI.SetVisible(MenuGate.ShouldShowButton() || SkinMenuUI.IsPopupOpen || SkinCatalogBrowser.IsOpen);
             // Fullgame also needs the skin button beside the MP button; it used to
             // be force-hidden here, which made the main-menu skin UI disappear.
@@ -261,6 +270,9 @@ public class SpriteReplacerPlugin : MonoBehaviour {
                 }
             }
 
+#if FULLGAME
+            if (LoadReconnectLoading.BlocksInput) return;
+#endif
             if (SkinMenuUI.IsFolderBrowserOpen) {
                 return;
             }

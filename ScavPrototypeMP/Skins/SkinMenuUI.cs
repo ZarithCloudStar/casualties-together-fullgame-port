@@ -53,12 +53,47 @@ internal static class SkinMenuUI {
     private static bool _cooldownShown;
     private static RectTransform _menuButtonRt;
     private static Transform _menuButtonHome;
+#if FULLGAME
+    private static GameObject lastTopButton;
+    private static bool requestedTopButtonVisible;
+
+    internal static void HideForLoad() {
+        LoadReconnectLoading.SuppressUi(_canvas);
+        LoadReconnectLoading.SuppressUi(_menuButtonRt != null ? _menuButtonRt.gameObject : null);
+        LoadReconnectLoading.SuppressUi(_popupWindow);
+        LoadReconnectLoading.SuppressUi(_popupBackdrop);
+        LoadReconnectLoading.SuppressUi(_browserWindow);
+        LoadReconnectLoading.SuppressUi(_browserBackdrop);
+    }
+
+    internal static void ResetForSceneDuringLoad() {
+        LoadReconnectLoading.ForgetUi(_canvas);
+        LoadReconnectLoading.ForgetUi(_popupWindow);
+        LoadReconnectLoading.ForgetUi(_popupBackdrop);
+        LoadReconnectLoading.ForgetUi(_browserWindow);
+        LoadReconnectLoading.ForgetUi(_browserBackdrop);
+        CloseFolderBrowser();
+        ClosePopup();
+        _visible = false;
+        if (_canvas != null) _canvas.SetActive(false);
+    }
+#endif
 
     internal static bool IsFolderBrowserOpen => _browserWindow != null;
 
     internal static bool IsPopupOpen => _popupWindow != null && _popupWindow.activeSelf;
 
     internal static void SetTopButtonVisible(bool visible) {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) {
+            HideForLoad();
+            return;
+        }
+        var current = _menuButtonRt != null ? _menuButtonRt.gameObject : null;
+        if (current == lastTopButton && requestedTopButtonVisible == visible) return;
+        lastTopButton = current;
+        requestedTopButtonVisible = visible;
+#endif
         if (_menuButtonRt != null && _menuButtonRt.gameObject.activeSelf != visible) {
             _menuButtonRt.gameObject.SetActive(visible);
         }
@@ -101,6 +136,12 @@ internal static class SkinMenuUI {
     }
 
     internal static void SetVisible(bool visible) {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) {
+            HideForLoad();
+            return;
+        }
+#endif
         if (_canvas == null) {
             return;
         }
@@ -365,9 +406,15 @@ internal static class SkinMenuUI {
         _rateLimitLabel.gameObject.SetActive(false);
 
         AlignMenuButtonBesideMp();
+#if FULLGAME
+        SetTopButtonVisible(!CasualtiesTogetherUtils.Util.IsInWorld());
+#endif
     }
 
     private static void TogglePopup() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         try {
             if (_popupWindow == null) {
                 CreatePopup();
@@ -383,6 +430,9 @@ internal static class SkinMenuUI {
     }
 
     internal static void OpenPopup() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         EnsureCanvas();
         if (_canvas == null) {
             return;
@@ -409,6 +459,9 @@ internal static class SkinMenuUI {
 
     // Direct main-menu entry so the catalog is not buried inside the skin popup.
     internal static void OpenCatalogFromMenu() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         EnsureCanvas();
         if (_canvas == null)
             return;
@@ -433,6 +486,9 @@ internal static class SkinMenuUI {
     }
 
     internal static void OpenPopupForChoice() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         if (_canvas == null) {
             return;
         }
@@ -448,6 +504,9 @@ internal static class SkinMenuUI {
     // Website editor handoff. The bridge validates origin and payload before
     // queueing; this method only owns the user-visible slot confirmation.
     internal static bool OfferImport(byte[] bytes, int species, string name) {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return false;
+#endif
         string error = null;
         if (bytes == null || bytes.Length == 0 || species < 0 || species > 2 ||
             !SkinEditorArtwork.TryReadPayload(bytes, species, out _, out error) ||

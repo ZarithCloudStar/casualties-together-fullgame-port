@@ -1,4 +1,5 @@
 using CasualtiesTogetherUtils;
+using CasualtiesMultiplayerAPI;
 using HarmonyLib;
 using LiteEntitySystem;
 using LiteEntitySystem.Extensions;
@@ -277,6 +278,8 @@ public SyncVar<float> ambientLightIntensity;
 
 public void Server_Serialize() {
 server_is_generating_world.Value = SharedMain.LocalWorldIsGenerating;
+if (BattleRoyale.UsesHostParadise)
+    ambientLightIntensity.Value = WorldGeneration_UpdateAmbientLight_MultiplayerPatch.GetRunSettingsAmbientLightIntensity();
 
 {
 if (RadiationLine.line != null) {
@@ -411,6 +414,7 @@ public MultiplayerGameRules rules;
 internal static StartGameAnnouncementPacket LastStartGameAnnouncementPacket;
 public static void Server_Announce_GAME_START() {
 
+BattleRoyale.EnsureHostParadise();
 var runpref = (new WorldMP.RunPrefs()).ReadPrefs();
 
 var writer = Net.CreateWriter(NetmsgId.StartGameAnnouncement);
@@ -426,6 +430,9 @@ writer.Put(WorldMP.CompileRunSettings(), true);
 AchievementBreakSync.WriteAnnouncementFlag(writer);
 #endif
 
+#if FULLGAME
+if (!LoadReconnect.HostLoading) {
+#endif
 if (runpref.tutorial) {
 Chat.Server_ChatAnnouncement(Chat.AddColorTags(Chat.DefaultChatColors.Server, "<key:host_started_tutorial>"));
 } else {
@@ -433,6 +440,9 @@ Chat.Server_ChatAnnouncement(Chat.AddColorTags(Chat.DefaultChatColors.Server, "<
 }
 
 Multiplayer.DoMultiplayerStatusMessageLog($"### STARTING GAME ###");
+#if FULLGAME
+}
+#endif
 
 //writer.Truncate();
 
@@ -478,8 +488,8 @@ Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: to
 
 
 public static void Server_AnnounceAlert(in string msg, bool important, bool reliable = true, IReadOnlyList<knetid> targets = null) {
-if (Net.IsDedicatedServer) {
-Util.DoAlert(msg, important);
+if (Net.IsDedicatedServer && PlayerCamera.main != null) {
+Util.DoAlert(Lang.ParseTaggedString(msg), important);
 }
 
 

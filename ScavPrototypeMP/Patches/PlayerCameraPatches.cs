@@ -236,14 +236,21 @@ if (DedicatedServer.Active) __instance.enabled = false;
 public static class PlayerCamera_Update_MultiplayerPatch {
 static bool prev_radialOpen = false;
 
-static void Prefix(PlayerCamera __instance) {
+static bool Prefix(PlayerCamera __instance) {
+#if FULLGAME
+if (LoadReconnect.HoldClientSimulation || SteamLobbyRecovery.Waiting) return false;
+#endif
 if (Net.IsRunning) {
 TraderPinLog.Hold(__instance);
 prev_radialOpen = __instance.radialOpen;
 TraderPinLog.Sample("update");
 }
+return true;
 }
 static void Postfix(PlayerCamera __instance) {
+#if FULLGAME
+if (LoadReconnect.HoldClientSimulation || SteamLobbyRecovery.Waiting) return;
+#endif
 
 // panel still up on a body that disconnected, or the hud got left off after a bad close.
 if (__instance.mainView != null && !__instance.mainView.activeSelf) {
@@ -512,14 +519,19 @@ Multiplayer._JustDisconnect();
 Chat.LogMessage(Chat.NAMELABEL_LOCALSYSTEM, "Left the server.");
 }
 } else {
+#if FULLGAME
+if (!LoadReconnect.SuppressReturnBroadcast) {
+#endif
 Multiplayer.DoMultiplayerStatusMessageLog("Announcing GoBackToMainMenu.");
-
 var writer = Net.CreateWriter(NetmsgId.CLIENT_GoBackToMainMenu);
 writer.Put(0);
 Net.Server_SendToClientsVeryReliable(writer, ServerMain.AllClientIdsExceptHost);
 // WRITER END;
 
 Chat.Server_ChatAnnouncement($"<key:host_gotomainmenu>");
+#if FULLGAME
+}
+#endif
 }
 }
 
@@ -550,6 +562,9 @@ public static class PlayerCamera_SetTimeScale_MultiplayerPatch {
 public static bool force = false;
 
 static bool Prefix(PlayerCamera __instance, PlayerCamera.SpeedType speed) {
+#if FULLGAME
+if (LoadReconnect.HoldClientSimulation || SteamLobbyRecovery.Waiting) return false;
+#endif
 if (Net.IsRunning) {
 // the escape menu is the only caller of Paused. relaying it freezes
 // every client, and the local restore never runs on their machines.
@@ -1137,7 +1152,7 @@ return;
 }
 log.l($"Recruiting {trader_si} -> to respawn {available_plr}");
 
-available_plr.Server_RespawnCharacter(trader_si.transformPosition + Vector2.up * 1.5f, true);
+available_plr.Server_RespawnCharacter(trader_si.transformPosition + Vector2.up * 1.5f, true, merchantRevive: true);
 for (int i = 0; i < Math.Min(trader_tracker.og.items.Count, RANDOM_ITEMS_TO_GIVE_AFTER_RESPAWN); i++) {
 int randindex = UnityEngine.Random.Range(0, trader_tracker.og.items.Count);
 TraderItem item = trader_tracker.og.items[randindex];
@@ -1411,3 +1426,13 @@ intensity = __instance.backgroundIcons.Length;
 return true;
 }
 }
+#if FULLGAME
+[HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.EndSequence))]
+static class PlayerCamera_EndSequence_DiagnosticPatch {
+    static void Prefix(PlayerCamera __instance, int __0) {
+        if (!Net.IsClient || !Util.GameIsFull()) return;
+        var local = ScavPlayer.LocalPlayer?.body;
+        log.l($"[death-screen] sequence={__0} cameraIsLocal={local != null && __instance.body == local} localAlive={local?.alive} spectator={UIInGame.SpectatorModeActive} settlement={EndingFlow.SettlementLocked}");
+    }
+}
+#endif

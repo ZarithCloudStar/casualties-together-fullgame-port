@@ -1427,6 +1427,14 @@ return false;
 
 
 // called from PlayerCamera and anyone calling useLimbAction
+#if FULLGAME
+[HarmonyPatch(typeof(MinigameBase), nameof(MinigameBase.CreateScreen))]
+static class MinigameBase_CreateSurgeryScreenPatch {
+    static bool Prefix(MinigameBase __instance, string resourceId) =>
+        !EndingFlow.TryCreateSurgeryScreen(__instance, resourceId);
+}
+#endif
+
 [HarmonyPatch(typeof(MinigameBase), nameof(MinigameBase.StartMinigame))]
 public static class MinigameBase_StartMinigame_MultiplayerPatch {
 

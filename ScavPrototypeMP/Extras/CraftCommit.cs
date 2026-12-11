@@ -1378,10 +1378,7 @@ public static class CraftCommit {
     static void ApplyLiquids(Item item, List<Liq> liquids) {
         if (liquids == null || !item.TryGetComponent(out WaterContainerItem wci))
             return;
-        if (wci.stack == null)
-            wci.stack = new List<LiquidStack>();
-        else
-            wci.stack.Clear();
+        LiquidSanitize.ClearMapped(wci);
         for (int i = 0; i < liquids.Count; i++) {
             var liquid = liquids[i];
             if (LiquidSanitize.TryDecode(liquid.id, liquid.ml, out string liquidId))

@@ -15,6 +15,9 @@ internal static class LeaveToSingleplayer {
     static bool leaveAfterTransfer;
 
     internal static bool Intercept(AdaptiveButton.MenuAction action) {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return false;
+#endif
         if (!Net.IsRunning || Util.IsInWorld() || Net.IsDedicatedServer) return true;
         if (ReturnToSingleplayerUI.IsOpen) return false;
         if (action != AdaptiveButton.MenuAction.Play && action != AdaptiveButton.MenuAction.Tutorial) return true;
@@ -32,6 +35,9 @@ internal static class LeaveToSingleplayer {
     }
 
     internal static void Confirm() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         if (!Net.IsRunning) return;
         if (Net.IsClient) { DeferFinishLeave(); return; }
 
@@ -65,6 +71,9 @@ internal static class LeaveToSingleplayer {
     }
 
     internal static void FinishLeave() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         leaveAfterTransfer = false;
         ReturnToSingleplayerUI.Close();
         HostTransferUI.CloseForLeave();

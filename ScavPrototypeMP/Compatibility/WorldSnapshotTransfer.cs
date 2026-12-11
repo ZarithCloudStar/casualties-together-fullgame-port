@@ -124,9 +124,13 @@ internal static class WorldSnapshotTransfer {
                 w.Put((byte)2); w.Put(Token ?? ""); w.Put(reason.Length > 400 ? reason.Substring(0, 400) : reason);
                 Net.Client_Send(DeliveryMethod.ReliableOrdered, w);
             } catch (Exception ex) { log.warn("WORLD-SNAPSHOT: could not send rejection: " + ex.Message); }
+        } else if (LoadReconnect.HostLoading) {
+            SaveSlots.CancelLoad();
+            return;
         } else if (Net.IsServer && SnapshotMode) {
             foreach (var id in ServerMain.AllClientIdsExceptHost) AbortPeer(id, reason);
         }
+        if (LoadReconnect.ClientWorldFailed(message)) return;
         try { if (PlayerCamera.main != null) PlayerCamera.main.ToMainMenu(); }
         catch (Exception ex) { log.warn("WORLD-SNAPSHOT: failed to leave loading scene: " + ex); }
         // ToMainMenu/disconnect also write a status; keep the actual failure visible.

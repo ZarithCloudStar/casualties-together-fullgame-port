@@ -11,6 +11,9 @@ namespace Together;
 internal static class CharacterReadyGate {
     static float lastReminder;
     internal static bool LoadQueued { get; private set; }
+#if FULLGAME
+    internal static void CancelQueuedLoad() => LoadQueued = false;
+#endif
     internal static bool RequestLoad() {
         if (DedicatedServer.Active && !SaveSlots.LoadPrepared) return false;
         if (WorldMP.IsMenuLoadPending) return false;
@@ -26,7 +29,8 @@ internal static class CharacterReadyGate {
             SaveSlots.RequestLoad();
             return false;
         }
-        if (CharacterReadyGate.Allow("LoadRun")) return true;
+        if (SaveSlots.LoadPrepared && SaveSlots.WaitForPreviousWorldDisconnects()) return false;
+        if (CharacterReadyGate.Allow("LoadRun", !LoadReconnect.HostLoading)) return true;
         LoadQueued = true;
         log.l("LOAD: queued menu load; retaining save intent until character admission settles");
         return false;
@@ -126,7 +130,7 @@ internal static class PreRunScript_StartRun_CharacterReadyPatch {
         if (Net.IsClient) return true;
         if (!LobbyHostTransfer.AllowRun(false)) return false;
         if (SaveSlots.Enabled && (SaveSlotMenu.IsOpen || SaveSlots.LoadPrepared || SaveSlots.Busy)) return false;
-        if (WorldMP.IsMenuLoadPending || CharacterReadyGate.LoadQueued || !CharacterReadyGate.Allow("StartRun")) return false;
+        if (LoadReconnect.HostLoading || WorldMP.IsMenuLoadPending || CharacterReadyGate.LoadQueued || !CharacterReadyGate.Allow("StartRun")) return false;
         EndingFlow.ResetRun();
         return true;
     }
@@ -143,7 +147,7 @@ internal static class PreRunScript_StartTutorial_CharacterReadyPatch {
     [HarmonyPriority(Priority.First)]
     static bool Prefix() => !Net.IsRunning || (!(SaveSlots.Enabled && (SaveSlotMenu.IsOpen || SaveSlots.LoadPrepared || SaveSlots.Busy)) &&
         LobbyHostTransfer.AllowRun(false) &&
-        !WorldMP.IsMenuLoadPending && !CharacterReadyGate.LoadQueued && CharacterReadyGate.Allow("StartTutorial"));
+        !LoadReconnect.HostLoading && !WorldMP.IsMenuLoadPending && !CharacterReadyGate.LoadQueued && CharacterReadyGate.Allow("StartTutorial"));
 }
 
 // The vanilla load coroutine is the third path into a run (the mod announces the
@@ -173,6 +177,7 @@ internal static class PreRunScript_WaitLoad_CharacterReadyPatch {
         while (CharacterReadyGate.Blocked) yield return null;
         if (menu == null || !Net.IsServer || !Net.IsRunning || Util.IsInWorld() ||
             !ReferenceEquals(session, Net.ServerEntityManager)) yield break;
+        if (load && !SaveSlots.LoadPrepared && SaveSlots.Enabled) yield break;
         SaveSystem.loadedRun = load;
         yield return menu.WaitLoad();
     }

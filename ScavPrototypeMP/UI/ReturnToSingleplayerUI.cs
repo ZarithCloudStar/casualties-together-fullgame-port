@@ -17,21 +17,27 @@ internal static class ReturnToSingleplayerUI {
     internal static bool IsOpen => open;
 
     internal static void Open() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         if (open) return;
         open = true;
         BlockCanvas();
         Util.PlayUISound(PlayerCamera.UISoundType.Click);
     }
 
-    internal static void Close() {
+    internal static void Close(bool playSound = true) {
         if (!open) return;
         open = false;
-        if (blocker != null) UnityEngine.Object.Destroy(blocker);
+        if (blocker != null) {
+            blocker.SetActive(false);
+            UnityEngine.Object.Destroy(blocker);
+        }
         blocker = null;
         if (EventSystem.current != null && previousSelection != null && previousSelection.activeInHierarchy)
             EventSystem.current.SetSelectedGameObject(previousSelection);
         previousSelection = null;
-        Util.PlayUISound(PlayerCamera.UISoundType.Close);
+        if (playSound) Util.PlayUISound(PlayerCamera.UISoundType.Close);
     }
 
     static void BlockCanvas() {
@@ -52,6 +58,9 @@ internal static class ReturnToSingleplayerUI {
     }
 
     internal static void Draw() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         if (!open) return;
         var panel = MenuDialogUI.Panel(600, 300, out float scale);
         float pad = Mathf.Max(14, 24 * scale);

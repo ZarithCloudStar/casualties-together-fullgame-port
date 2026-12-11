@@ -38,4 +38,6 @@ internal enum PortMsgId : ushort {
     SERVER_NanoScannerUse = 290,
     SERVER_RequestNanoScannerState = 291,
     CLIENT_NanoScannerState = 292,
+    CLIENT_LoadStart = 293,
+    CLIENT_LoadFailed = 294,
 }

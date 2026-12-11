@@ -24,7 +24,7 @@ internal static class SendBudget
 		// LES acknowledges whole snapshots. If this entity is skipped on the
 		// expiry tick, a peer can acknowledge past its false/0 change without
 		// receiving it. Keep the entity eligible after it stops floating too.
-		if (info.HasPublishedFreshDrop)
+		if (info.HasPublishedFreshDrop || info.HasRecentLooseTransition)
 			return true;
 		if (info.tracker != null && (info.tracker.isNearby || info.tracker.IsCrystal()))
 			return true;

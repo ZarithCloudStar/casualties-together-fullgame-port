@@ -108,9 +108,17 @@ internal static class ReleaseUpdate {
         for (int i = 0; i < a.Length; i++) { int c = a[i].CompareTo(b[i]); if (c != 0) return c; }
         return 0;
     }
+    // "-Coop2" is an iteration number, not a channel word. Rewrite it to the
+    // legacy "-cu-port-bugfixN" slot so build 2 still orders after build 1.
+    static readonly Regex CoopIteration = new(@"^(?<base>.*)-(?:coop|cu-port)(?<n>\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     static bool TryVersion(string text, out long[] parts) {
         parts = null;
-        var match = VersionPattern.Match((text ?? "").Trim());
+        string trimmed = (text ?? "").Trim();
+        var iteration = CoopIteration.Match(trimmed);
+        if (iteration.Success)
+            trimmed = iteration.Groups["base"].Value + "-cu-port-bugfix" + iteration.Groups["n"].Value;
+        var match = VersionPattern.Match(trimmed);
         if (!match.Success) return false;
         var result = new long[7];
         for (int i = 1; i <= 5; i++)

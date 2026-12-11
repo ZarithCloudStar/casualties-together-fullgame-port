@@ -7,6 +7,9 @@ namespace Together;
 // canvases so the black frame never looks like a frozen client.
 internal sealed class EndingWaitUI : CasualtiesTogetherSingleton {
     void OnGUI() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return;
+#endif
         if (!EndingFlow.WaitingForOthers) return;
         float width = Mathf.Min(760f, Screen.width - 80f);
         float height = 118f;

@@ -516,6 +516,11 @@ public static class Item_SetupItems_Listener {
                 LiquidNetIdToId[counter] = item.Key;
                 counter++;
             }
+            if (log.verbose) {
+                using var hash = System.Security.Cryptography.SHA256.Create();
+                var bytes = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", LiquidNetIdToId));
+                log.l($"[liquid registry] count={LiquidNetIdToId.Length} order={BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "")}");
+            }
 
 #if !RELEASE
             Plugin.log.LogWarning("Created liquid id to hash dictionary!");

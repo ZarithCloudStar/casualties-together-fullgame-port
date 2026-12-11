@@ -35,6 +35,13 @@ internal static class CharacterLobby {
         Reset();
         if (!Net.IsRunning) return;
         if (DedicatedServer.Active) return;
+        if (LoadReconnect.Returning) {
+            ClientSession = true;
+            DraftChoice = CharacterSelection.Local;
+            DraftUnchipped = ChipState.LocalUnchipped;
+            LocalChosen = true;
+            return;
+        }
         CharacterSelection.RestoreRememberedChoice();
         ChipState.BeginSession();
         ClientSession = Net.IsClient;
@@ -66,6 +73,7 @@ internal static class CharacterLobby {
         LogRoster(player);
         if (!ClientSession || !Net.IsClient || player == null || !player.IsLocal) return;
         ChipState.AdoptLocal(player.modUnchipped);
+        LoadReconnect.LocalBaseline();
         SessionJoinLog.Success();
         playerReady = true;
         // Server registration can finish after OnTransportConnected. Replay

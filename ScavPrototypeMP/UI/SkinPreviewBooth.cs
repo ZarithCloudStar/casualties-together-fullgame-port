@@ -23,6 +23,7 @@ internal static class SkinPreviewBooth {
     };
 
     static GameObject _root;
+    internal static void HideForLoad() => LoadReconnectLoading.SuppressUi(_root);
     static GameObject _holder;
     static readonly GameObject[] _chars = new GameObject[3];
     static readonly Body[] _bodies = new Body[3];

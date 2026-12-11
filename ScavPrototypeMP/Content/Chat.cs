@@ -40,9 +40,16 @@ public static bool _DEV_PREVIEW_ON_SIDE = false;
 
 public static bool ALLOW_ME = false;
 // Disabling text input must never hide received messages/status history.
-internal static bool InputDisabled => Util.IsWorldGenerated() && Util.IsLocalBodyAlive() &&
+internal static bool InputDisabled => Channel == ChatChannel.World && Util.IsWorldGenerated() && Util.IsLocalBodyAlive() &&
 !Con._DEV_CHATSPY && !Multiplayer.rules.EnableChatbox;
 
+static ChatChannel Channel => RoomChat.Channel(
+#if FULLGAME
+    LoadReconnectLoading.BlocksInput,
+#else
+    false,
+#endif
+    Util.IsInWorld(), Net.IsRunning, KSteam.IS_IN_LOBBY && KSteam.LobbyId.IsValid());
 
 
 public static class DefaultChatColors {
@@ -71,8 +78,9 @@ ShowChat();
 void Update() {
 
 
-if (!Net.IsRunning) { return; }
-MedicalChat.RecheckAuditAccess();
+SyncChatChannel();
+if (Channel == ChatChannel.World) MedicalChat.RecheckAuditAccess();
+if (!ChatVisible) return;
 
 if (scrollbar_area != null) {
 if (UnityEngine.Input.GetKeyDown(KeyCode.Mouse0) && UIBullshit.IsCursorInGUIRect((Rect)Chat.scrollbar_area)) {
@@ -91,7 +99,7 @@ if (!CHAT_textbox_input_focused) {
 _preview_distorted_message = "";
 
 if (UnityEngine.Input.GetKeyDown(KeyBinds.GetBind(CoopKeybinds.chat))) {
-if (PlayerCamera.main && ConsoleScript.instance.active) {
+if (ConsoleScript.instance != null && ConsoleScript.instance.active) {
 return;
 }
 
@@ -99,7 +107,7 @@ focustime = Time.realtimeSinceStartupAsDouble;
 if (InputDisabled) return;
 
 medicalPane = false;
-UpdateMessageDistortPreview();
+if (Channel == ChatChannel.World) UpdateMessageDistortPreview();
 CHAT_textbox_input_focused = true;
 CHATforceinputfocus = true;
 _chatinput_timer = 2;
@@ -114,7 +122,7 @@ return;
 }
 
 
-if (Util.IsLocalBodyAlive() && CHAT_textbox_input_focused && Multiplayer.rules.SpeechImpairedChat && !String.IsNullOrWhiteSpace(CHAT_current_input)) {
+if (Channel == ChatChannel.World && Util.IsLocalBodyAlive() && CHAT_textbox_input_focused && Multiplayer.rules.SpeechImpairedChat && !String.IsNullOrWhiteSpace(CHAT_current_input)) {
 
 _chatinput_timer += Time.deltaTime;
 
@@ -203,6 +211,9 @@ static void PrepareChatStyles(float scale) {
         inputStyle = new GUIStyle(chatSkin.textField) {
             alignment = TextAnchor.MiddleLeft, fixedHeight = 0, fixedWidth = 0, richText = false,
         };
+        foreach (var state in new[] { inputStyle.normal, inputStyle.hover, inputStyle.active, inputStyle.focused,
+                     inputStyle.onNormal, inputStyle.onHover, inputStyle.onActive, inputStyle.onFocused })
+            state.background = null;
     }
     Font face = UIBullshit.FocusedChatFont() ?? chatSkin.label.font ?? chatSkin.font;
     bodyStyle.font = nameStyle.font = tabStyle.font = inputStyle.font = face;
@@ -282,7 +293,7 @@ static Rect ChatWindow() {
 
 static bool PreviewInSettings => !Net.IsRunning && UIMainMenu.IsInSettings() &&
     UIMainMenu.cur_settings_tab == UIMainMenu._chat_setting_tab;
-static bool ChatVisible => (PreviewInSettings || (Net.IsRunning && !Con._DEV_HIDEHUD)) &&
+static bool ChatVisible => Channel != ChatChannel.Hidden && (PreviewInSettings || !Con._DEV_HIDEHUD) &&
     SETTING_scale > 0 && SETTING_sizeX > 0 && SETTING_sizeY > 0;
 
 // This query also runs outside OnGUI.
@@ -298,6 +309,7 @@ internal static bool WantsGui() {
 }
 
 internal static void _GUI_DrawChat() {
+    SyncChatChannel();
     if (!ChatVisible) {
         CHATforceinputfocus = CHAT_textbox_input_focused = false;
         scrollbar_area = null;
@@ -308,7 +320,7 @@ internal static void _GUI_DrawChat() {
         return;
     }
     ChatItemLinks.BeginGui();
-    MedicalChat.RecheckAuditAccess();
+    if (Channel == ChatChannel.World) MedicalChat.RecheckAuditAccess();
     float scale = SETTING_scale * UIBullshit.uiScale;
     PrepareChatStyles(scale);
     Rect window = ChatWindow();
@@ -320,7 +332,7 @@ internal static void _GUI_DrawChat() {
     var input = new Rect(window.x, window.yMax - inputHeight, window.width, inputHeight);
     var history = Rect.MinMaxRect(window.x, window.y, window.xMax, input.y);
     Rect tabRow = default;
-    if (Net.IsRunning) {
+    if (Channel == ChatChannel.World) {
         float half = window.width * 0.5f;
         tabContent.text = Lang.Get("p6_chat_tab");
         float leftHeight = tabStyle.CalcHeight(tabContent, half);
@@ -398,14 +410,15 @@ static void DrawShortcutHint(Rect tabs) {
 }
 
 static void DrawChatInput(Rect input) {
-    bool canType = !InputDisabled && !Con.IsConsoleOpen() && (!UIMainMenu.IsOpen() || PreviewInSettings);
+    bool canType = !InputDisabled && !Con.IsConsoleOpen() &&
+        (Channel != ChatChannel.World || !UIMainMenu.IsOpen() || PreviewInSettings);
     if (!canType) {
         CHATforceinputfocus = CHAT_textbox_input_focused = false;
         if (GUI.GetNameOfFocusedControl() == CHAT_TEXTFIELD_CONTROLNAME)
             GUI.FocusControl("");
     }
+    UIBullshit._GUI_9SlicePanel(input, 1, 0.65f, false, UIBullshit.unscaled_uiBlockNano);
     if (!canType || !HasDraftFocus) {
-        UIBullshit._GUI_9SlicePanel(input, 1, 0.65f, false, UIBullshit.unscaled_uiBlockNano);
         var caption = new Rect(input);
         caption.xMin += inputStyle.padding.left;
         caption.xMax -= inputStyle.padding.right;
@@ -423,10 +436,10 @@ static void DrawChatInput(Rect input) {
         switch (Event.current.keyCode) {
             case KeyCode.UpArrow:
             case KeyCode.DownArrow:
-                if (MyMessageLog.Count > 0) {
+                if (ActiveDraftHistory.Count > 0) {
                     int step = Event.current.keyCode == KeyCode.UpArrow ? -1 : 1;
-                    MyMessageLog_Index = Mathf.Clamp(MyMessageLog_Index + step, 0, MyMessageLog.Count - 1);
-                    CHAT_current_input = MyMessageLog.ElementAt(MyMessageLog_Index);
+                    MyMessageLog_Index = Mathf.Clamp(MyMessageLog_Index + step, 0, ActiveDraftHistory.Count - 1);
+                    CHAT_current_input = ActiveDraftHistory.ElementAt(MyMessageLog_Index);
                     _chatinput_changed = true;
                 }
                 Event.current.Use();
@@ -469,7 +482,7 @@ static void DrawChatInput(Rect input) {
 }
 
 static void DrawSpeechPreview(Rect input, ref Rect history) {
-    if (!_DEV_ENABLE_PREVIEW || !HasDraftFocus || !Util.IsLocalBodyAlive() || !Multiplayer.rules.SpeechImpairedChat ||
+    if (Channel != ChatChannel.World || !_DEV_ENABLE_PREVIEW || !HasDraftFocus || !Util.IsLocalBodyAlive() || !Multiplayer.rules.SpeechImpairedChat ||
         string.IsNullOrWhiteSpace(CHAT_current_input) || CHAT_current_input.StartsWith("/") ||
         string.IsNullOrWhiteSpace(_preview_distorted_message) || _preview_distorted_message == CHAT_current_input)
         return;
@@ -551,17 +564,72 @@ internal static int MyMessageLog_Index = 0;
 
 internal const int MAX_MESSAGES_HISTORY_COUNT = 100;
 private static MaxCapacityQueue<ChatMsgContainer> CHAT_LOG = new(MAX_MESSAGES_HISTORY_COUNT);
+static readonly MaxCapacityQueue<ChatMsgContainer> LobbyHistory = new(MAX_MESSAGES_HISTORY_COUNT);
+static readonly MaxCapacityQueue<ChatMsgContainer> MenuHistory = new(MAX_MESSAGES_HISTORY_COUNT);
+static readonly MaxCapacityQueue<string> MenuDraftHistory = new(20), LobbyDraftHistory = new(20);
+static ChatChannel lastChannel;
+static ulong historyLobby;
+static float lobbyScroll, menuScroll;
 private static string CHAT_current_input = "";
 private static float CHATScrollPosition;
 static bool medicalPane, medicalUnread;
 static float medicalScroll;
-static MaxCapacityQueue<ChatMsgContainer> ActiveHistory => medicalPane ? MedicalChat.History : CHAT_LOG;
+static MaxCapacityQueue<ChatMsgContainer> ActiveHistory => Channel switch {
+    ChatChannel.Lobby => LobbyHistory,
+    ChatChannel.Menu => MenuHistory,
+    _ => medicalPane ? MedicalChat.History : CHAT_LOG
+};
+static MaxCapacityQueue<string> ActiveDraftHistory => Channel switch {
+    ChatChannel.Lobby => LobbyDraftHistory,
+    ChatChannel.Menu => MenuDraftHistory,
+    _ => MyMessageLog
+};
 static float ActiveScroll {
-get => medicalPane ? medicalScroll : CHATScrollPosition;
-set { if (medicalPane) medicalScroll = value; else CHATScrollPosition = value; }
+get => Channel switch {
+    ChatChannel.Lobby => lobbyScroll,
+    ChatChannel.Menu => menuScroll,
+    _ => medicalPane ? medicalScroll : CHATScrollPosition
+};
+set {
+    if (Channel == ChatChannel.Lobby) lobbyScroll = value;
+    else if (Channel == ChatChannel.Menu) menuScroll = value;
+    else if (medicalPane) medicalScroll = value;
+    else CHATScrollPosition = value;
+}
 }
 public static bool CHAT_textbox_input_focused = false;
 public static bool CHATforceinputfocus = false;
+
+static void SelectLobby(ulong lobby) {
+    if (historyLobby == lobby) return;
+    historyLobby = lobby;
+    LobbyHistory.Clear();
+    LobbyDraftHistory.Clear();
+    lobbyScroll = 0;
+}
+
+static void SyncChatChannel() {
+    var current = Channel;
+    ulong lobby = KSteam.IS_IN_LOBBY ? KSteam.LobbyId.m_SteamID : 0;
+    bool changedLobby = historyLobby != lobby;
+    SelectLobby(lobby);
+    if (lastChannel == current && !(changedLobby && current == ChatChannel.Lobby)) return;
+    lastChannel = current;
+    CHAT_current_input = "";
+    CHAT_textbox_input_focused = CHATforceinputfocus = false;
+    scrollbar_area = null;
+    medicalPane = false;
+    MyMessageLog_Index = ActiveDraftHistory.Count;
+}
+
+internal static void ReceiveLobbyMessage(ulong lobby, string sender, string message) {
+    SyncChatChannel();
+    SelectLobby(lobby);
+    // Lobby messages are plain text. The name style is shared with rich world chat.
+    LobbyHistory.Enqueue(new ChatMsgContainer(Multiplayer.SanitizeRichText(sender), null, message));
+    lobbyScroll = 0;
+    if (Channel == ChatChannel.Lobby) ShowChat();
+}
 
 static void DrawChatTabs(Rect row) {
     var talk = new Rect(row.x, row.y, row.width * 0.5f, row.height);
@@ -619,7 +687,7 @@ CHAT_textbox_input_focused = CHATforceinputfocus = false;
 
 internal static bool HasDraftFocus => CHAT_textbox_input_focused || CHATforceinputfocus;
 
-internal static bool CanInsertItemLink => ChatVisible && !InputDisabled && ChatItemLinks.CanInteract &&
+internal static bool CanInsertItemLink => Channel == ChatChannel.World && ChatVisible && !InputDisabled && ChatItemLinks.CanInteract &&
 !CHAT_current_input.StartsWith("/", StringComparison.Ordinal);
 
 internal static bool TryInsertItemLink(Item item) {
@@ -732,31 +800,29 @@ CHAT_current_input = text;
 OnEnteredUserMessage();
 }
 static void OnEnteredUserMessage() {
-bool ran_a_command = false;
-
-
-
-if (CHAT_current_input.StartsWith("/")) {
-ran_a_command = CheckForCommandInMessageInput();
-}
-
-if (!ran_a_command) {
-SendChatMessage(CHAT_current_input);
+if (Channel == ChatChannel.Hidden) return;
+if (Channel == ChatChannel.World) {
+    if (!CHAT_current_input.StartsWith("/") || !CheckForCommandInMessageInput())
+        SendChatMessage(CHAT_current_input);
+} else if (CHAT_current_input.Trim() == "/clear") {
+    ActiveHistory.Clear();
+} else {
+    SendChatMessage(CHAT_current_input);
 }
 
 _chatinput_changed = true;
 
-if (!MyMessageLog.Contains(CHAT_current_input)) {
-MyMessageLog.Enqueue(CHAT_current_input);
+if (!ActiveDraftHistory.Contains(CHAT_current_input)) {
+ActiveDraftHistory.Enqueue(CHAT_current_input);
 }
-MyMessageLog_Index = MyMessageLog.Count;
+MyMessageLog_Index = ActiveDraftHistory.Count;
 
 CHAT_current_input = "";
 }
 
 
 
-internal const ushort MAX_MESSAGE_LENGTH = 150;
+internal const ushort MAX_MESSAGE_LENGTH = RoomChat.MaxLength;
 
 public static bool ValidateChatMessage(in string msg) {
 if (msg == null || msg.Contains('\r') || msg.Contains('\0')) {
@@ -1053,7 +1119,6 @@ return false;
 }
 
 if (!Net.IsRunning) {
-LogMessage("*OFFLINE*", message);
 return false;
 }
 return true;
@@ -1061,6 +1126,20 @@ return true;
 
 public static void SendChatMessage(in string message, bool force_server_if_server = false) {
 
+if (Channel == ChatChannel.Hidden) return;
+if (Channel != ChatChannel.World) {
+    if (string.IsNullOrWhiteSpace(message)) return;
+    string key = null;
+    if (Channel != ChatChannel.Lobby) key = "chat_room_disconnected";
+    else if (IsWorldChatCommand(message)) key = "chat_room_world_only";
+    else if (!KSteam.TrySendRoomChat(message)) key = "chat_room_send_failed";
+    if (key != null) {
+        ActiveHistory.Enqueue(new ChatMsgContainer(NAMELABEL_LOCALSYSTEM, null, Lang.Get(key)));
+        ActiveScroll = 0;
+        ShowChat();
+    }
+    return;
+}
 if (!InputVerifyChatMessage(message)) return;
 
 if (
@@ -1072,8 +1151,13 @@ Client_SendChatMessage(message);
 }
 }
 
+static bool IsWorldChatCommand(string text) {
+    string command = text.TrimStart().Split(' ', '\t')[0].ToLowerInvariant();
+    return command is "/team" or "/t" or "/whisper" or "/w";
+}
+
 public static void Client_SendChatMessage(in string message, bool team = false, bool whisper = false, ushort whisperTargetPlrId = 0) {
-if (!ValidateChatMessage(message)) return;
+if (Channel != ChatChannel.World || !ValidateChatMessage(message)) return;
 var writer = Net.CreateWriter(NetmsgId.SERVER_PlayerChatMessageSend);
 
 writer.Put(team);
@@ -1088,8 +1172,9 @@ Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
 public static void Server_ChatAnnouncement(in string message) {
 
 if (Net.IsDedicatedServer) {
-if (DedicatedServer.Active) DedicatedConsole.Chat("SERVER", message);
-LogMessage(NAMELABEL_SERVER, message);
+string localized = Lang.ParseTaggedString(message);
+if (DedicatedServer.Active) DedicatedConsole.Chat("SERVER", localized);
+LogMessage(NAMELABEL_SERVER, localized);
 }
 if (SHOULD_LOG_CHAT) log.l($"SERVER: SENDING CHAT ANNOUNCEMENT: {message.Replace("\r","")}");
 

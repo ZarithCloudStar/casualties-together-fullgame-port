@@ -189,7 +189,8 @@ static class EmptyLiquidStackRegression
 			var ingredient = new RecipeItem { isLiquid = true, quality = new CraftingQuality("water", 1f) };
 			var candidates = new List<Item> { badItem, goodItem };
 			var exclusions = new List<Item>();
-			if (LiquidSanitize.Clean(badContainer, nameof(EmptyLiquidStackRegression)) != 5 ||
+			if (LiquidSanitize.Clean(badContainer, nameof(EmptyLiquidStackRegression)) != 4 ||
+				badContainer.stack.Count != 1 || badContainer.stack[0].liquidId != "__unknown_liquid_test__" ||
 				ingredient.GetMatchingItem(candidates, exclusions) != goodItem)
 				throw new InvalidOperationException("A malformed liquid stack blocked a valid recipe match.");
 

@@ -163,6 +163,9 @@ internal static class MP3MultiLibrary {
     static readonly Dictionary<knetid, Session> Sessions = new();
     // Per-item generation prevents delayed audio/control packets from reviving an old song.
     static readonly Dictionary<knetid, (uint token, bool active, bool clientSource)> Playback = new();
+    static readonly Dictionary<knetid, MP3PlayerClientAudioStreamer> ClientSources = new();
+    static readonly Dictionary<Item, MP3HostAudioMonitor> HostMonitors = new();
+    static readonly Dictionary<Item, MP3PlayerAudioStreamPlayer_ClientOnly> ClientOutputs = new();
     static uint generation;
     internal static uint Token(knetid item) => Sessions.TryGetValue(item, out var s) ? s.Token : 0;
     internal static bool AcceptFrame(knetid item, uint token, bool clientSource = false) {
@@ -241,13 +244,19 @@ internal static class MP3MultiLibrary {
         if (Playback.TryGetValue(id, out var old) && token < old.token) return;
         active &= SyncEnabled && (!clientSource || Enabled);
         Playback[id] = (token, active, clientSource);
-        if (!NetObjectRegistry.TryGetSyncInfo(id, out var si)) return;
-        var source = si.go.GetComponent<MP3PlayerClientAudioStreamer>();
-        if (source != null && (!active || source.Token != token)) source.Cancel();
-        var output = si.go.GetComponent<MP3PlayerAudioStreamPlayer_ClientOnly>();
-        if (output != null) { output.Silence(); UnityEngine.Object.Destroy(output); }
-        var monitor = si.go.transform.Find("mp3_host_monitor")?.GetComponent<MP3HostAudioMonitor>();
-        if (monitor != null) { monitor.Silence(); UnityEngine.Object.Destroy(monitor.gameObject); }
+        if (ClientSources.TryGetValue(id, out var source) && source != null && (!active || source.Token != token))
+            source.Stop();
+        if (!NetObjectRegistry.TryGetSyncInfo(id, out var si) || si.go == null) return;
+        var item = si.item;
+        if (item == null) return;
+        if (ClientOutputs.Remove(item, out var output) && output != null) {
+            output.Silence();
+            UnityEngine.Object.Destroy(output.gameObject);
+        }
+        if (HostMonitors.Remove(item, out var monitor) && monitor != null) {
+            monitor.Silence();
+            UnityEngine.Object.Destroy(monitor.gameObject);
+        }
     }
     [ClientReceiver((byte)NetmsgId.CLIENT_MP3Stop, false)]
     static void ReceiveControl(knetid _, NetDataReader r) {
@@ -264,9 +273,21 @@ internal static class MP3MultiLibrary {
         if (!NetObjectRegistry.TryGetSyncInfo(id, out var si) || !si.IsItem() || si.item.id != "mp3player" || !Near(si.item, ScavPlayer.LocalPlayer)) {
             EndLocal(id, token, true); return;
         }
-        var old = si.go.GetComponent<MP3PlayerClientAudioStreamer>();
-        if (old != null) { old.Cancel(); UnityEngine.Object.Destroy(old); }
-        si.go.AddComponent<MP3PlayerClientAudioStreamer>().Begin(id, token, tracks[0]);
+        if (ClientSources.TryGetValue(id, out var old) && old != null) {
+            if (old.Token == token) return;
+            old.Stop();
+        }
+        // An inventory replica can stay inactive while still held and audible.
+        // Keep its loader active without waking the item or its container.
+        var emitter = new GameObject("mp3_client_source");
+        emitter.transform.position = si.item.transform.position;
+        var streamer = emitter.AddComponent<MP3PlayerClientAudioStreamer>();
+        ClientSources[id] = streamer;
+        streamer.Begin(id, token, tracks[0], si.item);
+    }
+    internal static void ForgetClientSource(knetid id, MP3PlayerClientAudioStreamer source) {
+        if (ClientSources.TryGetValue(id, out var current) && ReferenceEquals(source, current))
+            ClientSources.Remove(id);
     }
     internal static void EndLocal(knetid id, uint token, bool failed) {
         if (!Enabled || !Net.IsClient) return;
@@ -283,12 +304,37 @@ internal static class MP3MultiLibrary {
     }
     internal static MP3HostAudioMonitor HostMonitor(Item item) {
         if (item == null) return null;
-        var child = item.transform.Find("mp3_host_monitor")?.GetComponent<MP3HostAudioMonitor>();
-        if (child != null) return child;
+        if (HostMonitors.TryGetValue(item, out var existing) && existing != null) return existing;
         var go = new GameObject("mp3_host_monitor");
-        go.transform.SetParent(item.transform, false);
-        try { var m = go.AddComponent<MP3HostAudioMonitor>(); m.Item = item; return m; }
+        try {
+            // The emitter follows the item without inheriting its sleep state.
+            go.transform.position = item.transform.position;
+            var monitor = go.AddComponent<MP3HostAudioMonitor>();
+            monitor.Item = item;
+            HostMonitors[item] = monitor;
+            return monitor;
+        }
         catch (System.Exception e) { log.warn("[mp3] host monitor init failed: " + e.Message); UnityEngine.Object.Destroy(go); return null; }
+    }
+    internal static void ForgetHostMonitor(Item item, MP3HostAudioMonitor monitor) {
+        if (!ReferenceEquals(item, null) && HostMonitors.TryGetValue(item, out var current) && ReferenceEquals(monitor, current))
+            HostMonitors.Remove(item);
+    }
+
+    internal static MP3PlayerAudioStreamPlayer_ClientOnly ClientOutput(Item item) {
+        if (ClientOutputs.TryGetValue(item, out var current) && current != null) return current;
+        var emitter = new GameObject("mp3_client_listener");
+        emitter.transform.position = item.transform.position;
+        var output = emitter.AddComponent<MP3PlayerAudioStreamPlayer_ClientOnly>();
+        output.SourceItem = item;
+        output.OwnsEmitter = true;
+        ClientOutputs[item] = output;
+        return output;
+    }
+
+    internal static void ForgetClientOutput(Item item, MP3PlayerAudioStreamPlayer_ClientOnly output) {
+        if (!ReferenceEquals(item, null) && ClientOutputs.TryGetValue(item, out var current) && ReferenceEquals(output, current))
+            ClientOutputs.Remove(item);
     }
 
     // Host is also a listener but must not round-trip its own relay through the
@@ -349,9 +395,7 @@ internal static class MP3MultiLibrary {
         Sources.Clear(); LocalTracks = new List<MP3Track>(); Revision++;
         foreach (var pair in Playback.Where(p => p.Value.clientSource).ToArray())
             ApplyControl(pair.Key, pair.Value.token, false, true);
-        foreach (var source in UnityEngine.Object.FindObjectsOfType<MP3PlayerClientAudioStreamer>()) {
-            source.Cancel(); UnityEngine.Object.Destroy(source);
-        }
+        StopClientSources();
         if (SyncEnabled) foreach (var menu in UnityEngine.Object.FindObjectsOfType<MP3MultiMenu>()) menu.RestoreHostNow();
     }
     // A layer transition destroys the old world objects, but the custom-music
@@ -359,6 +403,12 @@ internal static class MP3MultiLibrary {
     // synchronously reload every track at the start of every layer.
     internal static void ResetWorld() {
         Sources.Clear(); Sessions.Clear(); Playback.Clear(); Revision++;
+        foreach (var monitor in HostMonitors.Values)
+            if (monitor != null) {
+                monitor.Silence();
+                UnityEngine.Object.Destroy(monitor.gameObject);
+            }
+        HostMonitors.Clear();
         MP3PlayerServerAudioStreamer.client_host_list_ready = false;
         if (MP3PlayerServerAudioStreamer.temp_loader_mp3menu_instance != null) {
             UnityEngine.Object.Destroy(MP3PlayerServerAudioStreamer.temp_loader_mp3menu_instance);
@@ -366,8 +416,13 @@ internal static class MP3MultiLibrary {
         }
         MP3PlayerServerAudioStreamer.unprivated_MP3Menu_loadingMusic = false;
         foreach (var menu in UnityEngine.Object.FindObjectsOfType<MP3Menu>()) menu.StopAllCoroutines();
-        foreach (var s in UnityEngine.Object.FindObjectsOfType<MP3PlayerClientAudioStreamer>()) { s.Cancel(); UnityEngine.Object.Destroy(s); }
-        foreach (var s in UnityEngine.Object.FindObjectsOfType<MP3PlayerAudioStreamPlayer_ClientOnly>()) { s.Silence(); UnityEngine.Object.Destroy(s); }
+        StopClientSources();
+        foreach (var output in ClientOutputs.Values)
+            if (output != null) {
+                output.Silence();
+                UnityEngine.Object.Destroy(output.gameObject);
+            }
+        ClientOutputs.Clear();
         foreach (var s in UnityEngine.Object.FindObjectsOfType<MP3PlayerServerAudioStreamer>()) { s.StopMusic(); UnityEngine.Object.Destroy(s); }
     }
     internal static void Reset() {
@@ -375,6 +430,12 @@ internal static class MP3MultiLibrary {
         LocalTracks.Clear();
         MP3Menu.clips = null;
         MP3Menu.dropdownList = null;
+    }
+
+    static void StopClientSources() {
+        foreach (var source in ClientSources.Values)
+            if (source != null) source.Stop();
+        ClientSources.Clear();
     }
 }
 

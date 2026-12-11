@@ -275,7 +275,6 @@ public class ClientMain : MonoBehaviour {
 
 
     public static void Client_SendCharacterSyncPacket() {
-
         if (!ScavPlayer.TryGetLocalNetBody(out var loc_nb)) {
             Plugin.log.LogError($"BRO WTFFFFFFF IS THIS !!?!??!?!?!?!??!?!?!?!??!?!!?!?!?!??");
             return;
@@ -905,9 +904,14 @@ public class ClientMain : MonoBehaviour {
 		Multiplayer.DoMultiplayerStatusMessageLog("Received announcement to go to main menu.");
 
 		Multiplayer.showMultiplayerMenu = true;
-		PlayerCamera.main.ToMainMenu();
+#if FULLGAME
+        LoadReconnectLoading.CacheWorldLoading();
+        SteamLobbyRecovery.Reset();
+        LoadReconnect.CancelSteamLobbyRecovery();
+#endif
+        if (PlayerCamera.main != null) PlayerCamera.main.ToMainMenu();
 
-	}
+    }
 
 
 
@@ -1171,6 +1175,9 @@ public class ClientMain : MonoBehaviour {
 
     [ClientReceiver((byte)NetmsgId.StartGameAnnouncement)]
 	static void ClientReceiver_StartGameAnnouncement(knetid _, LiteNetLib.Utils.NetDataReader reader) {
+#if FULLGAME
+        if (!LoadReconnect.CanAnnounceWorld) return;
+#endif
         layerModifierGeneration++;
 #if FULLGAME
         WorldSnapshotTransfer.AwaitGenerationMode();
@@ -1204,7 +1211,25 @@ public class ClientMain : MonoBehaviour {
 
 
         SaveSystem.loadedRun = false;
-		if (PreRunScript.instance != null) {
+#if FULLGAME
+        bool replaceWorld = LoadReconnect.Returning && Util.IsInWorld();
+        if (!replaceWorld && PreRunScript.instance == null && LoadReconnect.ClientWorldFailed()) {
+            log.error("LOAD RECONNECT: missing PreRunScript for the returned client.");
+            return;
+        }
+        LoadReconnect.WorldAnnouncement();
+        if (replaceWorld) {
+            EndingFlow.ClientStartingRun();
+            CharacterLobby.CloseForWorldStart();
+            UnityEngine.SceneManagement.SceneManager.LoadScene("SampleScene");
+            Multiplayer.showMultiplayerMenu = false;
+            return;
+        }
+#endif
+        if (PreRunScript.instance != null) {
+#if FULLGAME
+            if (!LoadReconnect.Returning)
+#endif
             Multiplayer.DoMultiplayerStatusMessageLog($"### STARTING GAME (RECEIVED ANNOUNCEMENT FROM SERVER) ###");
 #if FULLGAME
             EndingFlow.ClientStartingRun();
@@ -1212,7 +1237,11 @@ public class ClientMain : MonoBehaviour {
 #endif
 
             ScavGameStartPatch.starting_game = true;
-			PreRunScript.instance.StartCoroutine(PreRunScript.instance.WaitLoad());
+            var load = PreRunScript.instance.WaitLoad();
+#if FULLGAME
+            if (LoadReconnect.Returning) load = LoadReconnect.GuardClientMenuLoad(load);
+#endif
+			PreRunScript.instance.StartCoroutine(load);
 			Multiplayer.showMultiplayerMenu = false;
 		} else {
             if (Util.IsInWorld()) {

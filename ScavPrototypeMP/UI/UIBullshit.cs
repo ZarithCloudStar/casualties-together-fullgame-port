@@ -463,6 +463,9 @@ public static bool _reset_gui_textures_next_frame = false;
 public static bool dev348432843289723498723497824398 = true;
 public static bool dev34843gfddgfgdfdfgfdgfdg4398 = false;
 void OnGUI() {
+#if FULLGAME
+if (LoadReconnectLoading.BlocksInput) return;
+#endif
 if (SkinCatalogBrowser.IsOpen && (Event.current.isMouse || Event.current.type == EventType.ScrollWheel))
 Event.current.Use();
 if (ReturnToSingleplayerUI.IsOpen) {
@@ -2351,26 +2354,6 @@ if (!Con.CanCheat()) {
 if (ConsoleScript.instance.fullBright) {
 ConsoleScript.instance.fullBright = false;
 }
-} else if (Con._DEV_GODMODE) {
-
-#if FULLGAME
-EndingFlow.HealForGodmode(locbody, () => locbody.ResetHealth());
-#else
-locbody.ResetHealth(); // just heal em every frame
-#endif
-
-//if (MainNetwork.is_server)
-//    foreach (var hgggg in NetPlayer.ClientIdToPlayerDict.Values)
-if (Net.IsServer)
-foreach (var hgggg in ScavPlayer.ClientIdToPlayerDict.Values)
-if (hgggg.body != null) {
-#if FULLGAME
-EndingFlow.HealForGodmode(hgggg.body, () => hgggg.Server_HealCharacter());
-#else
-hgggg.Server_HealCharacter(); // just heal em every frame
-#endif
-}
-
 }
 }
 
@@ -2441,12 +2424,36 @@ void Awake() {
 main = this;
 }
 
+readonly GodmodeHealPolicy godmodeHealing = new();
+
+void UpdateGodmodeHealing() {
+    if (!godmodeHealing.TryCheck(Time.realtimeSinceStartupAsDouble, GodmodeHealing.IsActive)) return;
+    if (Util.TryGetLocalBody(out var local) && GodmodeHealing.NeedsRecovery(local, local: true)) {
+#if FULLGAME
+        EndingFlow.HealForGodmode(local, () => local.ResetHealth());
+#else
+        local.ResetHealth();
+#endif
+    }
+    if (!Net.IsRunning || !Net.IsServer) return;
+    foreach (var player in ScavPlayer.ClientIdToPlayerDict.Values) {
+        if (player == null || player.IsLocal || player.body == null || player.body == local ||
+            !GodmodeHealing.NeedsRecovery(player.body, local: false)) continue;
+#if FULLGAME
+        EndingFlow.HealForGodmode(player.body, player.Server_HealCharacter);
+#else
+        player.Server_HealCharacter();
+#endif
+    }
+}
+
 void Update() {
 
 last_action_cooldown_countdown -= Time.deltaTime;
 
 
 OGInGameIHandlingBullshit();
+UpdateGodmodeHealing();
 
 if (!Multiplayer.IsNetworkActiveAndIsWorldGenerated()) {
 Destroy(this);

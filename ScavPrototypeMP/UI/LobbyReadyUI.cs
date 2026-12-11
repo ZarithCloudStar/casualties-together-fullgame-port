@@ -31,7 +31,8 @@ internal static class LobbyReadyUI {
         bool previous = GUI.enabled;
         bool chosen = CharacterLobby.HostChosen;
         int missing = CharacterLobby.MissingReadyCount;
-        bool canStart = chosen && missing == 0 && !LobbyHostTransfer.Busy && !LobbyHostTransfer.HasRequest;
+        bool canStart = chosen && missing == 0 && !LoadReconnect.HostLoading &&
+            !LobbyHostTransfer.Busy && !LobbyHostTransfer.HasRequest;
 
         string startTip = !chosen
             ? Text("character_start_need_character", "Choose a character before starting.")

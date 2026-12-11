@@ -149,6 +149,9 @@ public class KSteam : MonoBehaviour {
         LeaveLobbyAndResetNet(true);
     }
     internal static void LeaveLobbyAndResetNet(bool kill_transport = true) {
+#if FULLGAME
+        if (Net.IsServer && Net.TryGetSteamTransport(out var host)) host.MarkRecoverySessionClosed();
+#endif
         if (Together.log.verbose)
             Together.log.l($"STEAM: LeaveLobby called! lobbyID:{CURRENT_LOBBY.lobby_steamID} - STACK: {new StackTrace()}");
         else
@@ -294,7 +297,11 @@ public class KSteam : MonoBehaviour {
                 yield return null;
                 if (Time.realtimeSinceStartupAsDouble - start > 2 && !originalTransport.LobbyCreatePending) {
                     start = Time.realtimeSinceStartupAsDouble;
-                    originalTransport.CreateLobby(KSteam.NumToLobbyType(UIMainMenu._STEAM_CHOSEN_LOBBYTYPE));
+                    originalTransport.CreateLobby(KSteam.NumToLobbyType(UIMainMenu._STEAM_CHOSEN_LOBBYTYPE)
+#if FULLGAME
+                        , recovering: true
+#endif
+                        );
                 }
             }
         } finally { IS_DOING_HostLobbyRecreatorLoop = false; }
@@ -688,6 +695,13 @@ public class KSteam : MonoBehaviour {
     }
 
     public static void Server_UpdateLobbyData() {
+#if FULLGAME
+        if (!LobbyId.IsValid()) return;
+        if (Util.GameIsFull() && Net.IsServer && Net.TryGetSteamTransport(out var recoveryHost)) {
+            recoveryHost.PublishRecoveryLobby(LobbyId);
+            if (recoveryHost.PrivateRecoveryActive) return;
+        }
+#endif
         Net.MyServerInfo.SetValues();
         CURRENT_LOBBY.locked = Net.MyServerInfo.haspassword;
         if (KSteam.NumToLobbyType(UIMainMenu._STEAM_CHOSEN_LOBBYTYPE) != ELobbyType.k_ELobbyTypePublic) {
@@ -935,6 +949,9 @@ public class KSteam : MonoBehaviour {
     public const int MAX_LOBBY_BUCKETS = 20;
     public static int LobbySearch_BucketCounter = 0;
     public static void SearchLobbies(bool do_buckets) {
+#if FULLGAME
+        if (SteamLobbyRecovery.Waiting) return;
+#endif
         if (!Loaded) {
             return;
         }
@@ -1069,6 +1086,9 @@ public class KSteam : MonoBehaviour {
 
     // this gets called both on client and server 
     static void OnLobbyEnter(LobbyEnter_t pCallback) {
+#if FULLGAME
+        if (Util.GameIsFull() && (Net.IsClient || SteamLobbyRecovery.OwnsLobbyEnter(pCallback.m_ulSteamIDLobby))) return;
+#endif
 
         var enterresponse = (EChatRoomEnterResponse)pCallback.m_EChatRoomEnterResponse;
         if (Net.IsClient && enterresponse != EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess)
@@ -1176,6 +1196,9 @@ public class KSteam : MonoBehaviour {
 
 
             IS_IN_LOBBY = true;
+#if FULLGAME
+            tsteam.RememberRecoveryLobby(LobbyId);
+#endif
 
 
 #if TESTING
@@ -1216,6 +1239,9 @@ public class KSteam : MonoBehaviour {
     }
 
     static void OnLobbyDataUpdate(LobbyDataUpdate_t pCallback) {
+#if FULLGAME
+        if (SteamLobbyRecovery.Waiting) return;
+#endif
         // Old-lobby callbacks must not restore its id while recreation waits.
         if (CURRENT_LOBBY.lobby_steamID.m_SteamID != pCallback.m_ulSteamIDLobby) return;
 
@@ -1230,6 +1256,9 @@ public class KSteam : MonoBehaviour {
         var ooo = CURRENT_LOBBY.ownerID;
         UpdateLobbyInfo((CSteamID)pCallback.m_ulSteamIDLobby, ref CURRENT_LOBBY);
         CURRENT_LOBBY.ownerID = ooo;
+#if FULLGAME
+        if (Net.IsClient && Net.TryGetSteamTransport(out var recoveryClient)) recoveryClient.RememberRecoveryLobby(LobbyId);
+#endif
 
     }
 
@@ -1274,6 +1303,11 @@ public class KSteam : MonoBehaviour {
 
             ulong localUser = SteamUser.GetSteamID().m_SteamID;
             bool isLocalUser = changedUser == localUser;
+#if FULLGAME
+            if (isLocalUser && left && makingChangeUser == localUser &&
+                SteamLobbyRecovery.ReleasedOldLobby(pCallback.m_ulSteamIDLobby)) return;
+            if (SteamLobbyRecovery.Waiting && !isLocalUser && changedUser != tsteam.RecoveryOwner) return;
+#endif
 
             // ---- IF STATEMENTS FOR EVERYTHING ----
 
@@ -1281,6 +1315,12 @@ public class KSteam : MonoBehaviour {
                 if (isLocalUser) {
                     // local user joined lobby
                 } else {
+#if FULLGAME
+                    if (Net.IsServer && tsteam.PrivateRecoveryActive && !tsteam.CanUseRecoveryLobby(changedUser)) {
+                        tsteam.KickMember((CSteamID)changedUser, "Steam recovery lobby is reserved for existing players.");
+                        return;
+                    }
+#endif
                     if (tsteam.i_am_owner_of_this_lobby &&
                         GlobalBanList.TryGetRejection(pCallback.m_ulSteamIDUserChanged, out var globalReason)) {
                         tsteam.KickMember((CSteamID)changedUser, globalReason);
@@ -1296,6 +1336,9 @@ public class KSteam : MonoBehaviour {
 
 
             if (left || disconnected || kicked || banned) { // anything related to getting disconnected
+#if FULLGAME
+                if (Net.IsServer) LoadReconnect.SteamMemberLeft(changedUser);
+#endif
 
                 if (isLocalUser && tsteam.i_am_owner_of_this_lobby) {
                     Multiplayer.DoMultiplayerStatusMessageLog($"I got removed from the lobby. But im the owner!\nAttempting to recreate lobby in a sec...");
@@ -1309,6 +1352,9 @@ public class KSteam : MonoBehaviour {
                 }
 
                 if (isLocalUser) {
+#if FULLGAME
+                    if (Net.IsClient && LoadReconnect.ClientLobbyLost()) return;
+#endif
                     SessionLog.Event("LOBBY REMOVED", stateChange.ToString());
                     SessionJoinLog.Failure("removed from lobby", stateChange.ToString());
                     tsteam.RecordClientFailure();
@@ -1344,24 +1390,37 @@ public class KSteam : MonoBehaviour {
                     + " method=TransportSteamworks.RemoveSteamUser "
                     + connSnap);
                 SessionLog.Event("LOBBY MEMBER LEFT", $"steam={changedUser} name={persona} flags={stateChange} {connSnap}");
-                if (Net.IsClient && changedUser == CURRENT_LOBBY.ownerID.m_SteamID) {
+                bool ownerDeparted = changedUser == CURRENT_LOBBY.ownerID.m_SteamID;
+#if FULLGAME
+                // Steam may have already transferred the old lobby's owner field.
+                ownerDeparted |= !LobbyHostTransfer.Busy && changedUser == tsteam.RecoveryOwner &&
+                    (tsteam.serverUser?.id.m_SteamID == changedUser || SteamLobbyRecovery.Waiting);
+#endif
+                if (Net.IsClient && ownerDeparted) {
+#if FULLGAME
+                    if (LoadReconnect.ClientLobbyLost()) return;
+                    bool intentional = kicked || banned || SteamLobbyRecovery.IsSessionClosed(LobbyId);
+                    if (SteamLobbyRecovery.OnOwnerLost(tsteam, pCallback.m_ulSteamIDLobby, changedUser, intentional)) return;
+                    if (intentional && SteamLobbyRecovery.Waiting) {
+                        SteamLobbyRecovery.Fail(SteamLobbyRecovery.EndedMessage);
+                        return;
+                    }
+#endif
                     SessionJoinLog.Failure("lobby owner left", stateChange + " " + connSnap);
                     tsteam.RecordClientFailure();
                 }
                 tsteam.RemoveSteamUser(pCallback.m_ulSteamIDUserChanged);
 
 
-                // TODO, THIS IS TEMPORARY SOLUTION TO KILL ALL CLIENTS , BEFORE I FIGURE OUT HOST TRANSFER
-                if (Net.IsClient) {
-                    if (pCallback.m_ulSteamIDUserChanged == CURRENT_LOBBY.ownerID.m_SteamID) {
-                        Multiplayer.DoMultiplayerStatusMessageLog("LOBBY OWNER LEFT, LEAVING");
+                if (Net.IsClient && ownerDeparted) {
+                    Multiplayer.DoMultiplayerStatusMessageLog("LOBBY OWNER LEFT, LEAVING");
 
-                        if (Util.IsInWorld()) {
-                            Multiplayer.showMultiplayerMenu = true;// to avoid another log message and re-disconnecting 
-                            PlayerCamera.main.ToMainMenu();
-                        }
-                        LeaveLobbyAndResetNet(true);
+                    if (Util.IsInWorld()) {
+                        Multiplayer.showMultiplayerMenu = true; // Avoid a second disconnect from ToMainMenu.
+                        PlayerCamera.main.ToMainMenu();
                     }
+                    LeaveLobbyAndResetNet(true);
+                    return;
                 }
 
                 if (isLocalUser) {
@@ -1378,13 +1437,34 @@ public class KSteam : MonoBehaviour {
         UpdateLobbyInfo((CSteamID)pCallback.m_ulSteamIDLobby, ref CURRENT_LOBBY);
     }
 
+    internal static bool TrySendRoomChat(string message) {
+        var lobby = LobbyId;
+        if (!IS_IN_LOBBY || !lobby.IsValid() || !RoomChat.TryEncode(lobby.m_SteamID, message, out var data))
+            return false;
+        try { return SteamMatchmaking.SendLobbyChatMsg(lobby, data, data.Length); }
+        catch (InvalidOperationException ex) {
+            Together.log.warn("Steam lobby chat send failed: " + ex.Message);
+            return false;
+        }
+    }
+
     static void OnLobbyChatMsg(LobbyChatMsg_t pCallback) {
+        if (!IS_IN_LOBBY || pCallback.m_ulSteamIDLobby != LobbyId.m_SteamID) return;
         steamtestlog("[" + LobbyChatMsg_t.k_iCallback + " - LobbyChatMsg] - " + pCallback.m_ulSteamIDLobby + " -- " + TransportSteamworks.BetterToStringFromSteamID(pCallback.m_ulSteamIDUser) + " -- " + (EChatEntryType)pCallback.m_eChatEntryType + " -- " + pCallback.m_iChatID);
 
         CSteamID SteamIDUser;
         byte[] data = new byte[4096];
         EChatEntryType ChatEntryType;
         int ret = SteamMatchmaking.GetLobbyChatEntry((CSteamID)pCallback.m_ulSteamIDLobby, (int)pCallback.m_iChatID, out SteamIDUser, data, data.Length, out ChatEntryType);
+        if (ret <= 0 || ret > data.Length || ChatEntryType != EChatEntryType.k_EChatEntryTypeChatMsg) return;
+        if (RoomChat.TryDecode(data, ret, out string roomMessage)) {
+            if (SteamIDUser.IsValid() && SteamIDUser.m_SteamID == pCallback.m_ulSteamIDUser) {
+                var sender = SteamFriends.GetFriendPersonaName(SteamIDUser);
+                Chat.ReceiveLobbyMessage(pCallback.m_ulSteamIDLobby,
+                    string.IsNullOrWhiteSpace(sender) ? SteamIDUser.ToString() : sender, roomMessage);
+            }
+            return;
+        }
         steamtestlog("GetLobbyChatEntry(" + (CSteamID)pCallback.m_ulSteamIDLobby + ", " + (int)pCallback.m_iChatID + ", out SteamIDUser, Data, Data.Length, out ChatEntryType) : " + ret + " -- " + SteamIDUser + " -- " + System.Text.Encoding.UTF8.GetString(data,0, ret).Trim() + " -- " + ChatEntryType);
 
 
@@ -1416,6 +1496,9 @@ public class KSteam : MonoBehaviour {
     }
 
     static void OnLobbyMatchList(LobbyMatchList_t pCallback, bool bIOFailure) {
+#if FULLGAME
+        if (SteamLobbyRecovery.Waiting) return;
+#endif
         LOBBIES.Clear();
         if (Together.log.verbose) steamtestlog("[" + LobbyMatchList_t.k_iCallback + " - LobbyMatchList] - " + pCallback.m_nLobbiesMatching + $"  {(LobbySearch_BucketCounter == 0 ? "" : (LobbySearch_BucketCounter - 1).ToString())}");
 
@@ -1431,9 +1514,13 @@ public class KSteam : MonoBehaviour {
                 Multiplayer.DoMultiplayerStatusMessageLog("STEAM: No lobbies found, lol, game fell off");
             } else {
                 for (int i = 0; i < pCallback.m_nLobbiesMatching; i++) {
+                    var id = SteamMatchmaking.GetLobbyByIndex(i);
+#if FULLGAME
+                    if (SteamMatchmaking.GetLobbyData(id, SteamLobbyRecovery.PrivateRecoveryKey) == "1") continue;
+#endif
                     var slobby = new Lobby();
 
-                    UpdateLobbyInfo(SteamMatchmaking.GetLobbyByIndex(i), ref slobby);
+                    UpdateLobbyInfo(id, ref slobby);
 
                     LOBBIES.Add(slobby);
 
@@ -1471,6 +1558,13 @@ public class KSteam : MonoBehaviour {
     }
 
     static void OnLobbyKicked(LobbyKicked_t pCallback) {
+#if FULLGAME
+        if (SteamLobbyRecovery.Waiting && LobbyId.m_SteamID == pCallback.m_ulSteamIDLobby &&
+            pCallback.m_bKickedDueToDisconnect == 0) {
+            SteamLobbyRecovery.Fail(SteamLobbyRecovery.EndedMessage);
+            return;
+        }
+#endif
         SessionLog.Event("LOBBY KICKED", $"lobby={pCallback.m_ulSteamIDLobby} admin={pCallback.m_ulSteamIDAdmin} disconnected={pCallback.m_bKickedDueToDisconnect}");
         SessionJoinLog.Failure("lobby kicked", "disconnect=" + pCallback.m_bKickedDueToDisconnect);
         steamtestlog("[" + LobbyKicked_t.k_iCallback + " - LobbyKicked] - " + pCallback.m_ulSteamIDLobby + " -- " + pCallback.m_ulSteamIDAdmin + " -- " + pCallback.m_bKickedDueToDisconnect);
@@ -1539,6 +1633,9 @@ public class KSteam : MonoBehaviour {
 
         SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_VERSION, Multiplayer.FULL_VERSION_TAG);
         SteamMatchmaking.SetLobbyData(LobbyId, "bucket", bucket.ToString());
+#if FULLGAME
+        if (Util.GameIsFull()) tsteam.PublishRecoveryLobby(LobbyId);
+#endif
         Util.DelayCallLambda(0.5f, () => { 
             if (!IS_IN_LOBBY) {
                 return;
@@ -1553,6 +1650,13 @@ public class KSteam : MonoBehaviour {
     static void OnFavoritesListAccountsUpdated(FavoritesListAccountsUpdated_t pCallback) {
         steamtestlog("[" + FavoritesListAccountsUpdated_t.k_iCallback + " - FavoritesListAccountsUpdated] - " + pCallback.m_eResult);
     }
+
+#if FULLGAME
+    internal static void AdoptRecoveredLobby(CSteamID lobby) {
+        UpdateLobbyInfo(lobby, ref CURRENT_LOBBY);
+        IS_IN_LOBBY = true;
+    }
+#endif
 
     //static void OnSearchForGameProgressCallback(SearchForGameProgressCallback_t pCallback) {
     //    steamtestlog("[" + SearchForGameProgressCallback_t.k_iCallback + " - SearchForGameProgressCallback] - " + pCallback.m_ullSearchID + " -- " + pCallback.m_eResult + " -- " + pCallback.m_lobbyID + " -- " + pCallback.m_steamIDEndedSearch + " -- " + pCallback.m_nSecondsRemainingEstimate + " -- " + pCallback.m_cPlayersSearching);
@@ -1971,19 +2075,19 @@ public class TransportSteamworks : NetTransportBase {
         }
     }
 
-    bool CloseSteamConnection(HSteamNetConnection connection, string reason) {
+    bool CloseSteamConnection(HSteamNetConnection connection, string reason, int endReason = 0) {
         var worker = _managedReceive;
-        if (worker == null) return CloseSteamConnectionNative(connection, reason);
+        if (worker == null) return CloseSteamConnectionNative(connection, reason, endReason);
         lock (worker.SocketUse) {
             foreach (var peer in connectionMapping.Values)
                 if (peer.connection == connection) peer.receiveClosed = true;
-            return CloseSteamConnectionNative(connection, reason);
+            return CloseSteamConnectionNative(connection, reason, endReason);
         }
     }
 
-    bool CloseSteamConnectionNative(HSteamNetConnection connection, string reason) => is_steamserver
-        ? SteamGameServerNetworkingSockets.CloseConnection(connection, 0, reason, false)
-        : SteamNetworkingSockets.CloseConnection(connection, 0, reason, false);
+    bool CloseSteamConnectionNative(HSteamNetConnection connection, string reason, int endReason) => is_steamserver
+        ? SteamGameServerNetworkingSockets.CloseConnection(connection, endReason, reason, false)
+        : SteamNetworkingSockets.CloseConnection(connection, endReason, reason, false);
 
     // Bound diagnostic rate even when a peer repeatedly requests new handles.
     readonly Dictionary<ulong, double> _nextConnectingLog = new();
@@ -2028,6 +2132,10 @@ public class TransportSteamworks : NetTransportBase {
                     else RemoveSteamUser(remote);
                 }
                 if (reject == null && connectionMapping.Count >= Multiplayer.PLAYER_COUNT_LIMIT) reject = "MP max players";
+#if FULLGAME
+                if (reject == null && PrivateRecoveryActive && !CanUseRecoveryLobby(remote))
+                    reject = "Steam recovery lobby is reserved for existing players.";
+#endif
                 if (reject != null) {
                     bool closed = CloseSteamConnection(pCallback.m_hConn, reject);
                     LogConnecting(pCallback, ownDial, "reject: " + reject + " close=" + closed, "not-called");
@@ -2071,6 +2179,23 @@ public class TransportSteamworks : NetTransportBase {
                 }
                 bool clientFailed = Net.IsClient && ownDial;
                 bool keepLobbyForTransfer = clientFailed && LobbyHostTransfer.KeepLobbyForReconnect(remote);
+#if FULLGAME
+                bool intentional = pCallback.m_info.m_eEndReason == SteamLobbyRecovery.IntentionalEnd;
+                if (Net.IsServer && intentional) recoveryGuests.Remove(remote);
+                if (clientFailed && !intentional && KSteam.LobbyId.IsValid() &&
+                    (pCallback.m_info.m_eState == ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_ProblemDetectedLocally ||
+                    SteamMatchmaking.GetLobbyOwner(KSteam.LobbyId).m_SteamID != remote))
+                    SteamLobbyRecovery.OnOwnerLost(this, KSteam.LobbyId.m_SteamID, remote, SteamLobbyRecovery.IsSessionClosed(KSteam.LobbyId));
+                if (clientFailed && SteamLobbyRecovery.HandleConnectionLoss(this, remote, intentional, alreadyClosed: true))
+                    return;
+                if (Net.IsServer && pCallback.m_info.m_eState == ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_ClosedByPeer &&
+                    SteamIDToNetPlayerDict.TryGetValue(remote, out var oldPlayer))
+                    LoadReconnect.MarkPlannedDetach(oldPlayer, pCallback.m_info.m_szEndDebug);
+                if (clientFailed && LoadReconnect.ClientConnectionLost(pCallback.m_info.m_szEndDebug, intentional)) {
+                    RemoveSteamUser(remote);
+                    return;
+                }
+#endif
                 if (clientFailed && !keepLobbyForTransfer) RecordClientFailure();
                 RemoveSteamUser(remote);
                 if (keepLobbyForTransfer) {
@@ -2283,13 +2408,88 @@ public class TransportSteamworks : NetTransportBase {
 
 
     internal bool LobbyCreatePending;
-    internal bool CreateLobby(ELobbyType lobbyType) {
+#if FULLGAME
+    readonly Guid recoverySession = Guid.NewGuid();
+    readonly Dictionary<ulong, (byte Character, bool Unchipped)> recoveryGuests = new();
+    internal ulong RecoveryOwner { get; private set; }
+    internal Guid RecoverySession { get; private set; }
+    ELobbyType recoveryLobbyType;
+    CSteamID ownedRecoveryLobby;
+    double recoveryUntil;
+    bool privateRecovery;
+    internal bool PrivateRecoveryActive => privateRecovery;
+    internal bool CanUseRecoveryLobby(ulong steam) => recoveryGuests.ContainsKey(steam);
+
+    internal bool CanResumeRecoveredSession(ulong steam) => steam != 0 &&
+        Time.realtimeSinceStartupAsDouble < recoveryUntil && CanUseRecoveryLobby(steam) &&
+        LobbyId.IsValid() && LoadReconnect.IsSteamLobbyMember(steam);
+
+    internal void RememberRecoveryLobby(CSteamID lobby) {
+        ulong owner = KSteam.CURRENT_LOBBY.ownerID.m_SteamID;
+        if (ulong.TryParse(SteamMatchmaking.GetLobbyData(lobby, SteamLobbyRecovery.OwnerKey), out var recorded) &&
+            recorded == owner && Guid.TryParseExact(SteamMatchmaking.GetLobbyData(lobby, SteamLobbyRecovery.SessionKey), "N", out var id)) {
+            RecoveryOwner = owner;
+            RecoverySession = id;
+            if (_clientLobbyId != lobby.m_SteamID) {
+                _clientLobbyId = lobby.m_SteamID;
+                _clientFailureRecorded = false;
+            }
+        }
+    }
+
+    internal void PublishRecoveryLobby(CSteamID lobby) {
+        if (ownedRecoveryLobby == lobby || !i_am_owner_of_this_lobby) return;
+        SteamMatchmaking.DeleteLobbyData(lobby, SteamLobbyRecovery.ClosedKey);
+        if (PrivateRecoveryActive && !SteamMatchmaking.SetLobbyData(lobby, SteamLobbyRecovery.PrivateRecoveryKey, "1")) return;
+        if (SteamMatchmaking.SetLobbyData(lobby, SteamLobbyRecovery.SessionKey, recoverySession.ToString("N")) &&
+            SteamMatchmaking.SetLobbyData(lobby, SteamLobbyRecovery.OwnerKey, KSteam.GetLocalUserSteamID().m_SteamID.ToString()))
+            ownedRecoveryLobby = lobby;
+    }
+
+    internal void MarkRecoverySessionClosed() {
+        if (!IsInitialized || !LobbyId.IsValid() || LobbyId != ownedRecoveryLobby || !i_am_owner_of_this_lobby) return;
+        SteamMatchmaking.SetLobbyData(LobbyId, SteamLobbyRecovery.ClosedKey, "1");
+    }
+
+    internal bool HasLiveRecoveryPeer(ulong owner) =>
+        serverUser != null && serverUser.id.m_SteamID == owner &&
+        SteamNetworkingSockets.GetConnectionInfo(serverUser.connection, out var info) &&
+        info.m_eState == ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connected;
+
+    internal void DetachRecoveryPeer(bool alreadyClosed) {
+        CancelPendingClientIntro();
+        StopManagedReceive();
+        if (!alreadyClosed) CloseConnectionOnServerUser("Steam lobby recovery");
+        else if (serverUser != null) {
+            connectionMapping.Remove(serverUser.id.m_SteamID);
+            serverUser = null;
+        }
+    }
+
+    void EndPrivateRecoveryWindow() {
+        if (!PrivateRecoveryActive || Time.realtimeSinceStartupAsDouble < recoveryUntil ||
+            !LobbyId.IsValid() || !SteamMatchmaking.SetLobbyType(LobbyId, recoveryLobbyType)) return;
+        privateRecovery = false;
+        SteamMatchmaking.DeleteLobbyData(LobbyId, SteamLobbyRecovery.PrivateRecoveryKey);
+        KSteam.Server_UpdateLobbyData();
+    }
+#endif
+
+    internal bool CreateLobby(ELobbyType lobbyType, bool recovering = false) {
         if (LobbyCreatePending) return false;
         SessionLog.Event("HOST BEGIN", $"method=steam type={lobbyType} port={FixedP2PPort}");
 
 #if PLAYTEST 
         lobbyType = ELobbyType.k_ELobbyTypePublic; 
 #endif  
+#if FULLGAME
+        recoveryUntil = recovering ? Time.realtimeSinceStartupAsDouble + SteamLobbyRecoveryWindow.Seconds + 10 : 0;
+        privateRecovery = recovering && recoveryGuests.Count != 0 && lobbyType != ELobbyType.k_ELobbyTypePublic;
+        if (privateRecovery) {
+            recoveryLobbyType = lobbyType;
+            lobbyType = ELobbyType.k_ELobbyTypeInvisible;
+        }
+#endif
 
         if (Multiplayer.PLAYER_COUNT_LIMIT > Multiplayer.CONST_MAX_POSSIBLE_PLAYER_COUNT) {
             Multiplayer.PLAYER_COUNT_LIMIT = Multiplayer.CONST_MAX_POSSIBLE_PLAYER_COUNT;
@@ -2402,6 +2602,9 @@ public class TransportSteamworks : NetTransportBase {
     
     public void Update() {
         if (!KSteam.Loaded && KSteam.CURRENT_LOBBY.lobby_steamID != CSteamID.Nil) return;
+#if FULLGAME
+        if (Net.IsServer && KSteam.Loaded) EndPrivateRecoveryWindow();
+#endif
 
         // callbacks are run by the singleton
         if (Net.IsClient) TryFlushPendingClientIntro();
@@ -2499,7 +2702,8 @@ public class TransportSteamworks : NetTransportBase {
 #if FULLGAME
                 // Pending selection has its own 60s (or configured) deadline;
                 // do not evict it via the older 30s lobby data-idle timer.
-                if (Util.GameIsFull() && pendingCharacterIds.ContainsKey(item.Key.m_SteamID)) continue;
+                if (Util.GameIsFull() && (pendingCharacterIds.ContainsKey(item.Key.m_SteamID) ||
+                    LoadReconnect.RetainsSteamMember(item.Key.m_SteamID))) continue;
 #endif
 
                 var lastdatareceived_time = curtime - item.Value.server_last_data_receive_time;
@@ -2707,7 +2911,7 @@ public class TransportSteamworks : NetTransportBase {
         }
         if (!validated) {
 #if TESTING
-            steamtestlog($"Rejected player {BetterToStringFromSteamID(steamID)} for {reject_reason}\ndata:\n{reader.RawData.ToHexString()}", true);
+            steamtestlog($"Rejected player {BetterToStringFromSteamID(steamID)} for {reject_reason}", true);
 #else
             steamtestlog($"Rejected player {BetterToStringFromSteamID(steamID)} for {reject_reason}");
 #endif
@@ -2716,6 +2920,15 @@ public class TransportSteamworks : NetTransportBase {
             connection.handshakeRejected = true;
 #endif
             SessionLog.Event("CLIENT REJECTED", $"method=steam peer={steamID} reason={reject_reason} bytes={packetBytes} firstByte={firstByte}");
+#if FULLGAME
+            if (userInfo.loadToken != Guid.Empty) {
+                // A rejected return attempt must leave the lobby membership alone.
+                CloseSteamConnection(connection.connection, reject_reason,
+                    (int)ESteamNetConnectionEnd.k_ESteamNetConnectionEnd_App_Generic);
+                RemoveSteamUser(steamID);
+                return;
+            }
+#endif
             KickMember((CSteamID)steamID, reject_reason);
 
             Util.DelayCallLambda(0.4f, () => {
@@ -2728,7 +2941,10 @@ public class TransportSteamworks : NetTransportBase {
 
 #if FULLGAME
         if (Util.GameIsFull()) {
-            if (connectionMapping.TryGetValue(steamID, out var current) && ReferenceEquals(current, connection)) BeginCharacterAdmission(connection, userInfo);
+            if (connectionMapping.TryGetValue(steamID, out var current) && ReferenceEquals(current, connection)) {
+                if (BeginCharacterAdmission(connection, userInfo) && userInfo.loadReturner is { } member)
+                    LoadReconnect.Accepted(member);
+            }
             else log.error($"CHARACTER: cannot queue Steam admission; connection missing steamId={steamID}");
             return;
         }
@@ -2750,6 +2966,8 @@ public class TransportSteamworks : NetTransportBase {
 
     internal bool BeginCharacterAdmission(SteamConnectionData connection, Multiplayer.IntroductionPlayerInfo intro) {
         ulong steamId = connection.id.m_SteamID;
+        (byte Character, bool Unchipped)? recoveredChoice = CanResumeRecoveredSession(steamId) &&
+            recoveryGuests.TryGetValue(steamId, out var choice) ? choice : null;
         knetid temporaryId = 0;
         // The intro carries the peer's own display name. Passing the account number here
         // made the eventual BasePlayer baseline publish a SteamID as the roster/chat name.
@@ -2762,6 +2980,7 @@ public class TransportSteamworks : NetTransportBase {
                 connection.characterTag = new TagPlayerInfo { intro = intro, plrId = id, pendingCharacter = true };
             },
             entity => {
+                recoveryGuests[steamId] = (entity.player.characterSelected, entity.player.modUnchipped);
                 SteamIDToClientIDDict.Remove(steamId);
                 SteamIDToClientIDDict[steamId] = entity.OwnerId;
                 SteamIDToNetPlayerDict[steamId] = entity.player;
@@ -2782,7 +3001,11 @@ public class TransportSteamworks : NetTransportBase {
                 if (connection.characterTag != null && connection.characterTag.pendingCharacter &&
                     connection.characterTag.plrId.Equals(temporaryId)) connection.characterTag = null;
             },
-            reason => { KickMember((CSteamID)steamId, reason); RemoveSteamUser(steamId); });
+            reason => {
+                if (intro.loadReturner == null) KickMember((CSteamID)steamId, reason);
+                else CloseSteamConnection(connection.connection, reason);
+                RemoveSteamUser(steamId);
+            }, recoveredChoice);
     }
 #endif
 
@@ -2904,7 +3127,13 @@ public class TransportSteamworks : NetTransportBase {
 
         if (SteamIDToNetPlayerDict.TryGetValue(steamID, out var player) && player != null) {
             try {
-                GameObject.DestroyImmediate(player.gameObject);
+#if FULLGAME
+                if (Net.IsServer && recoveryGuests.ContainsKey(steamID))
+                    recoveryGuests[steamID] = (player.characterSelected, player.modUnchipped);
+                if (Net.IsServer && LoadReconnect.RetainsSteamMember(steamID))
+                    Net.RemoveServerPlayer(player.BasePlayer?.serverNetPlayer);
+#endif
+                if (player != null) GameObject.DestroyImmediate(player.gameObject);
             } catch (Exception e) {
                 Plugin.Logger.LogError(e.ToString());
             }
@@ -2952,6 +3181,13 @@ public class TransportSteamworks : NetTransportBase {
     // stupid ass VALVE, STPUID GABEN << DOESNT ALLOW TO KICK LOBBY MEMBERS,
     // //AND CHATGPT SUGGESTED THIS BITCHASS CLIEANT-AUTHORITATIBVE BULLSHTI,  AND APPARENTLY EVERYONE DOES IT THIS WAY AND NOBODY SPEAKS UP?? neither will i  lol
     internal void KickMember(CSteamID target, string reason = null) {
+#if FULLGAME
+        if (Net.IsServer) {
+            recoveryGuests.Remove(target.m_SteamID);
+            if (connectionMapping.TryGetValue(target.m_SteamID, out var kickedConnection))
+                CloseSteamConnection(kickedConnection.connection, reason ?? "Kicked", SteamLobbyRecovery.IntentionalEnd);
+        }
+#endif
         if (SteamMatchmaking.GetLobbyOwner(LobbyId) != SteamUser.GetSteamID()) {
             log.error($"Tried to kick {BetterToStringFromSteamID(target)} as a non-host????");
             return;
@@ -2987,11 +3223,12 @@ public class TransportSteamworks : NetTransportBase {
     }
     internal void Shutdown(bool reset_net) {
 #if FULLGAME
+        if (reset_net) MarkRecoverySessionClosed();
         OwnerConnection?.Dispose();
         OwnerConnection = null;
 #endif
 
-        CloseP2PSessions();
+        CloseP2PSessions(reset_net);
         CloseListenSocket();
 
         if (reset_net) {
@@ -3003,27 +3240,38 @@ public class TransportSteamworks : NetTransportBase {
     }
 
 
-    private void CloseConnectionOnServerUser() {
+#if FULLGAME
+    internal bool HasLoadListenSocket => listenSocket != HSteamListenSocket.Invalid;
+
+    internal void DetachLoadPeer() {
+        CancelPendingClientIntro();
+        StopManagedReceive();
+        CloseConnectionOnServerUser(LoadReconnect.DetachReason, (int)ESteamNetConnectionEnd.k_ESteamNetConnectionEnd_App_Generic);
+    }
+#endif
+
+    private void CloseConnectionOnServerUser(string reason = "Disconnected", int endReason = 0) {
         if (serverUser != null) {
             if (connectionMapping.ContainsKey(serverUser.id.m_SteamID))
                 connectionMapping.Remove(serverUser.id.m_SteamID);
-            if (is_steamserver)
-                SteamGameServerNetworkingSockets.CloseConnection(serverUser.connection, 0, "Disconnected", false);
-            else
-                SteamNetworkingSockets.CloseConnection(serverUser.connection, 0, "Disconnected", false);
+            CloseSteamConnection(serverUser.connection, reason, endReason);
         }
         serverUser = null;
     }
-    private void CloseP2PSessions() {
+    private void CloseP2PSessions(bool explicitShutdown = false) {
         StopManagedReceive();
         _pendingClientIntro = false;
-        CloseConnectionOnServerUser();
+        int endReason = 0;
+#if FULLGAME
+        if (explicitShutdown) endReason = SteamLobbyRecovery.IntentionalEnd;
+#endif
+        CloseConnectionOnServerUser("Disconnected", endReason);
 
         foreach (SteamConnectionData user in connectionMapping.Values) {
             if (is_steamserver)
-                SteamGameServerNetworkingSockets.CloseConnection(user.connection, 0, "Disconnected", false);
+                SteamGameServerNetworkingSockets.CloseConnection(user.connection, endReason, "Disconnected", false);
             else
-                SteamNetworkingSockets.CloseConnection(user.connection, 0, "Disconnected", false);
+                SteamNetworkingSockets.CloseConnection(user.connection, endReason, "Disconnected", false);
         }
 
         connectionMapping.Clear();
@@ -3160,7 +3408,7 @@ public class TransportSteamworks : NetTransportBase {
             MarkReliableFailure(peer, $"Steam reliable send failed ({result}).");
         } else if (result != EResult.k_EResultNoConnection && Time.realtimeSinceStartupAsDouble >= _nextUnreliableWarning) {
             _nextUnreliableWarning = Time.realtimeSinceStartupAsDouble + 1;
-            Plugin.Logger.LogWarning($"Steam unreliable send dropped for {peer.id}: {result}");
+            Plugin.Logger.LogWarning($"Steam unreliable send dropped for {peer.id}: {result} msg={(data.IsEmpty ? -1 : (int)data[0])} bytes={data.Length} appReliable={peer.reliableBytes} tick={Net.ServerTick}");
         }
         return result;
     }
@@ -3213,6 +3461,14 @@ public class TransportSteamworks : NetTransportBase {
             Multiplayer.DoMultiplayerStatusMessageLog(reason);
             if (Net.IsClient) {
                 SessionJoinLog.Failure(reason);
+#if FULLGAME
+                if (SteamLobbyRecovery.HandleConnectionLoss(this, steam, intentional: false, alreadyClosed: false))
+                    continue;
+                if (LoadReconnect.ClientConnectionLost(reason)) {
+                    RemoveSteamUser(steam);
+                    continue;
+                }
+#endif
                 bool reconnect = LobbyHostTransfer.KeepLobbyForReconnect(steam);
                 if (!reconnect) RecordClientFailure();
                 RemoveSteamUser(steam);
@@ -3220,7 +3476,10 @@ public class TransportSteamworks : NetTransportBase {
                 else Multiplayer.ShutdownNetwork();
                 break;
             }
-            KickMember(peer.id, reason);
+#if FULLGAME
+            if (KSteam.LobbyId.IsValid() && Time.realtimeSinceStartupAsDouble >= recoveryUntil)
+#endif
+                KickMember(peer.id, reason);
             RemoveSteamUser(steam);
             LobbyHostTransfer.OnReliablePeerFailure(steam, reason);
             if (!ReferenceEquals(Net.Transport, this)) break;

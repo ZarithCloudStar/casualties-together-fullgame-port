@@ -82,11 +82,19 @@ internal static class MenuBigpackHotspot {
         popup.onClick = OnClick;
 
         HookParallax(settingsLayer as RectTransform);
+        if (LoadReconnectLoading.BlocksInput) HideForLoad();
     }
 
     static void OnClick() {
+        if (LoadReconnectLoading.BlocksInput) return;
         Util.PlayUISound(PlayerCamera.UISoundType.Click);
         SkinMenuUI.OpenCatalogFromMenu();
+    }
+
+    internal static void HideForLoad() {
+        var menu = PreRunScript.instance;
+        var root = menu != null ? menu.transform.Find("MenuBackground/" + ObjectName) : null;
+        LoadReconnectLoading.SuppressUi(root != null ? root.gameObject : _go);
     }
 
     // DropCapsule = credits, SleepingBag = settings. keep bag below those layers.
@@ -208,6 +216,7 @@ internal sealed class MenuPropHover : MonoBehaviour {
     }
 
     void Update() {
+        if (LoadReconnectLoading.BlocksInput) return;
         if (_rect == null)
             _rect = GetComponent<RectTransform>();
         float dist = DistanceToCursor();

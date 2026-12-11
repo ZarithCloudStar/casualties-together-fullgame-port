@@ -90,7 +90,8 @@ internal static class PendingCharacterAdmission {
     }
 
     internal static bool Begin(object connection, Multiplayer.IntroductionPlayerInfo intro, ulong steamId, string creationName,
-        Func<bool> connected, Action<knetid> bindPending, Action<BasePlayer> promote, Action cleanup, Action<string> reject) {
+        Func<bool> connected, Action<knetid> bindPending, Action<BasePlayer> promote, Action cleanup, Action<string> reject,
+        (byte Character, bool Unchipped)? recoveredChoice = null) {
         if (!Util.GameIsFull() || !Net.IsServer || !Net.IsRunning) return false;
         if (byConnection.ContainsKey(connection)) {
             log.warn($"CHARACTER: duplicate pending connection player={intro.userName}");
@@ -118,6 +119,13 @@ internal static class PendingCharacterAdmission {
             bindPending(id);
             log.l($"CHARACTER: pending player={intro.userName} tempId={id} chr={intro.characterSelected} timeout={RequestedTimeoutSeconds ?? 180f:0.###}");
             log.l($"CHARACTER: roster {intro.userName}=unset chosen=false");
+
+            // A consumed load ticket already represents a confirmed room player.
+            // Use the normal promotion and saved-character binding.
+            if (intro.loadReturner is { } member)
+                return Choose(id, member.Character, true, null, member.Unchipped);
+            if (recoveredChoice is { } choice)
+                return Choose(id, choice.Character, true, null, choice.Unchipped);
 
             // Never create a BasePlayer/Body before the joining client has
             // confirmed its character. The client opens the character page as
@@ -181,6 +189,7 @@ internal static class PendingCharacterAdmission {
                 false, entry.Intro.characterSelected, chosen, entry.ModUnchipped);
             if (entity == null || entity.player == null)
                 throw new InvalidOperationException("Player prefab was not created for the admitted connection.");
+            entity.player.QuietLoadArrival = LoadReconnect.QuietLoadArrival(entry.Intro.loadReturner);
             entry.Promote(entity); // rebind the transport before Unity Start
             promoted.Add(entity);
             Remove(entry);

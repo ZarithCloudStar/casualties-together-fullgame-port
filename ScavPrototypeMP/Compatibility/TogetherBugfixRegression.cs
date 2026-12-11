@@ -267,7 +267,12 @@ internal static class TogetherBugfixRegression {
         var pod = Resources.Load<GameObject>("Lifepod");
         var prefab = pod.transform.Cast<Transform>().FirstOrDefault(t => t.GetComponentInChildren<LifepodPump>(true) != null);
         Check(prefab != null, "lifepod template contains the real pump");
-        var positions = new[] { spawn + new Vector2(45, -20), spawn + new Vector2(-45, -20) };
+        var world = WorldGeneration.world;
+        float edge = world.halfWidth - WorldGeneration.CHUNKSIZE;
+        var remote = new[] { new Vector2(-edge, spawn.y - 20), new Vector2(edge, spawn.y - 20) }
+            .OrderByDescending(point => Mathf.Abs(point.x - spawn.x)).First();
+        Check(!SharedMain.PositionIsInSimulatedChunk(remote), "pump fixture is outside the host and guests' simulation chunks");
+        var positions = new[] { remote, spawn + new Vector2(-45, -20) };
         for (int i = 0; i < positions.Length; i++) {
             GameObject root = null;
             for (int attempt = 0; attempt < 40; attempt++) {
@@ -312,6 +317,8 @@ internal static class TogetherBugfixRegression {
                 m.TryGetComponent<BuildingEntity>(out var building) && building.id.Contains("SNAP:Lifepod|"));
         var pump = root.GetComponentInChildren<LifepodPump>(true);
         Check(pump != null, "host can operate the restored pump");
+        Check(root.gameObject.activeInHierarchy && pump.isActiveAndEnabled && !ChunkSleep.IsSleeping(root.gameObject) &&
+            !SharedMain.PositionIsInSimulatedChunk(location), "restored pump stays active outside the simulation chunks before anyone approaches");
         Vector2Int input = pump.pumpMin;
         Vector2Int output = pump.pumpOut;
         var fluids = FluidManager.main;
@@ -319,11 +326,10 @@ internal static class TogetherBugfixRegression {
         try {
             fluids.SetLiquid(input.x, input.y, 7);
             fluids.SetLiquid(output.x, output.y, 0);
-            var loop = pump.PumpLoop();
-            for (int i = 0; i < 64 && fluids.GetLiquid(output.x, output.y) != 7; i++)
-                if (!loop.MoveNext()) break;
-            Check(fluids.GetLiquid(input.x, input.y) == 0 && fluids.GetLiquid(output.x, output.y) == 7,
-                "restored host pump moved liquid from its inlet to its outlet");
+            yield return Until(() => fluids.GetLiquid(input.x, input.y) == 0 && fluids.GetLiquid(output.x, output.y) == 7,
+                "the restored pump coroutine drained its inlet while the host remained far away", 10);
+            Check(root.gameObject.activeInHierarchy && !ChunkSleep.IsSleeping(root.gameObject) &&
+                !SharedMain.PositionIsInSimulatedChunk(location), "the pump drained with its building still active and far away");
             File.WriteAllText(At("pump-fluid-cells"), $"{input.x},{input.y},{output.x},{output.y}");
             WorldChunkSync.Server_SendFluidChunk(WorldChunkSync.BlockPosToSyncchunkCoordinate(input), Guest(), true);
             WorldChunkSync.Server_SendFluidChunk(WorldChunkSync.BlockPosToSyncchunkCoordinate(output), Guest(), true);

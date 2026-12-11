@@ -39,17 +39,27 @@ internal static class LifepodPumpSync {
         pump.pumpMax = world.WorldToBlockPos(pos + new Vector2(.5f, -.5f));
         pump.pumpOut = world.WorldToBlockPos(pos + new Vector2(2.5f, -2.5f));
     }
+
+    internal static void KeepHostBuilding(BuildingEntity building) {
+        if (building != null && ChunkSleep.RegisterIgnoredObject(building.gameObject) && log.verbose)
+            log.l($"[lifepod-pump] protected building={building.GetInstanceID()} pos={building.transform.position}");
+    }
 }
 
 [HarmonyPatch(typeof(LifepodPump), nameof(LifepodPump.Awake))]
 static class LifepodPump_Awake_MultiplayerPatch {
     static bool Prefix(LifepodPump __instance) {
+        if (Net.IsClient) return false;
+        bool restore = WorldObjectSnapshot.Instantiating;
 #if TESTING
-        if (StructureCoverageRegression.Placing) return false;
+        restore |= StructureCoverageRegression.Placing;
 #endif
-        if (WorldObjectSnapshot.Instantiating || Net.IsClient) return false;
-        if (!Net.IsServer) return true;
-        if (Random.value < .2f) LifepodPumpSync.Retire(__instance);
+        if (!Net.IsServer) return !restore;
+        if (!restore && Random.value < .2f) {
+            LifepodPumpSync.Retire(__instance);
+        } else {
+            LifepodPumpSync.KeepHostBuilding(__instance.GetComponentInParent<BuildingEntity>(true));
+        }
         return false;
     }
 }
@@ -68,6 +78,8 @@ static class LifepodPump_PumpLoop_MultiplayerPatch {
     }
 
     static IEnumerator WaitForFluidGrid(LifepodPump pump, IEnumerator loop, WorldGeneration world, object server) {
+        bool started = false, reportedRemoteDrain = false;
+        var building = pump.GetComponentInParent<BuildingEntity>(true);
         while (pump != null && world != null && world == WorldGeneration.world &&
                ReferenceEquals(server, Net.ServerEntityManager)) {
             var fluid = FluidManager.main != null ? FluidManager.main.fluid : null;
@@ -76,9 +88,28 @@ static class LifepodPump_PumpLoop_MultiplayerPatch {
                 yield return null;
                 continue;
             }
+            if (!started && log.verbose)
+                log.l($"[lifepod-pump] host loop started layer={world.biomeDepth} inlet={pump.pumpMin}..{pump.pumpMax} outlet={pump.pumpOut}");
+            started = true;
+            bool checkDrain = !reportedRemoteDrain && log.verbose && building != null &&
+                building.gameObject.activeInHierarchy && !ChunkSleep.IsSleeping(building.gameObject) &&
+                !SharedMain.PositionIsInSimulatedChunk(building.transform.position);
+            int before = checkDrain ? WetInlets(pump) : 0;
             if (!loop.MoveNext()) yield break;
+            int after = before != 0 ? WetInlets(pump) : before;
+            if (after < before) {
+                reportedRemoteDrain = true;
+                log.l($"[lifepod-pump] remote drain layer={world.biomeDepth} building={building.GetInstanceID()} active=true outsideSim=true inletWet={before}->{after} outlet={FluidManager.main.GetLiquid(pump.pumpOut.x, pump.pumpOut.y)}");
+            }
             yield return loop.Current;
         }
+    }
+
+    static int WetInlets(LifepodPump pump) {
+        int count = 0;
+        for (int x = pump.pumpMin.x; x <= pump.pumpMax.x; x++)
+            if (FluidManager.main.GetLiquid(x, pump.pumpMax.y) != 0) count++;
+        return count;
     }
 
     static IEnumerator Empty() { yield break; }

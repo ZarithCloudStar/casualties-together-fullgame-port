@@ -80,6 +80,13 @@ internal static class DropPhysicsGuard {
 
     static bool IsFree(Item item) => item != null && item.transform.parent == null;
 
+    [HarmonyPatch(typeof(WaterContainerItem), nameof(WaterContainerItem.DrainAll))]
+    static class WaterContainer_DrainAll_GuardPatch {
+        static void Postfix(WaterContainerItem __instance) {
+            if (Net.IsServer) Released(__instance.GetComponent<Item>(), "WaterContainerItem.DrainAll");
+        }
+    }
+
     static bool OverlappingSolid(Item item) {
         try {
             Vector2 pos = item.transform.position;
@@ -228,6 +235,7 @@ internal static class DropPhysicsGuard {
         string reason;
         Vector2? safePosition;
         float expires;
+        float nextEmbeddedCheck;
         bool firstStep;
 
         internal void Arm(Item dropped, WorldGeneration map, string source) {
@@ -240,6 +248,7 @@ internal static class DropPhysicsGuard {
             }
             reason = source;
             expires = Time.unscaledTime + 15f;
+            nextEmbeddedCheck = 0f;
             firstStep = true;
             safePosition = null;
             RememberAirPosition(rb.position);
@@ -272,8 +281,13 @@ internal static class DropPhysicsGuard {
             }
 
             // Transfers briefly detach and reparent within one call. Only repair items left in the world.
-            if (firstStep && rb.simulated) {
+            var cell = world.WorldToBlockPos(position);
+            bool inside = cell.x >= 0 && cell.x < world.width && cell.y >= 0 && cell.y < world.height;
+            // A fast drop can cross into terrain after its first physics step.
+            // The tile is a cheap filter. The repair still requires solid collider overlap.
+            if (rb.simulated && (firstStep || (inside && !IsAir(position) && Time.unscaledTime >= nextEmbeddedCheck))) {
                 firstStep = false;
+                nextEmbeddedCheck = Time.unscaledTime + 0.5f;
                 RepairEmbeddedDrop(item, reason);
                 position = rb.position;
             }

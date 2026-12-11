@@ -141,6 +141,9 @@ return true;
 
 
 public class ScavPlayer : MonoBehaviour {
+#if FULLGAME
+internal bool QuietLoadArrival, QuietLoadDeparture;
+#endif
 
 public readonly Dictionary<string, object> CUSTOM_LOCAL_DATA = new();
 public BasePlayer BasePlayer { get; internal set; }
@@ -792,6 +795,9 @@ playerColor = PickNewPlayerColor();
 
 name = ScavPlayer.OBJNAMEPREFIX_PLR + playerName;
 
+#if FULLGAME
+if (!QuietLoadArrival) {
+#endif
 string msg = $"{Chat.AddColorTags(playerColor, playerName)}<parsebreak> {Chat.AddColorTags(Chat.DefaultChatColors.Server, "<key:plr_joined>")}";
 
 int newcount = ScavPlayer.ClientIdToPlayerDict.Count + 1;
@@ -800,6 +806,9 @@ msg += $" {newcount}/{Multiplayer.rules.AutoMinPlrsToStart} <key:auto_minimum_to
 }
 
 Chat.Server_ChatAnnouncement(msg);
+#if FULLGAME
+}
+#endif
 
 if (Net.IsServer) { // try to find their old color
 string pid = this.GetPersistentId();
@@ -1067,11 +1076,16 @@ Net.Server_Kick(playerId, message);
 
 
 
-public void Server_ReviveCharacter(bool remind_health_now = true, bool unmindwipe = false) {
+public void Server_ReviveCharacter(bool remind_health_now = true, bool unmindwipe = false) =>
+    ReviveCharacter(remind_health_now, unmindwipe, false);
+
+void ReviveCharacter(bool remind_health_now, bool unmindwipe, bool queueHeal) {
 if (Util.IsInWorld()) {
 CreateCharacter();
+if (body == null) return;
+bool wasDead = !body.alive;
 
-if (!body.alive) {
+if (wasDead) {
 if (!Multiplayer.rules.RespawnKeepSkills) {
 body.ResetMind();
 }
@@ -1082,6 +1096,8 @@ body.ResetHealth(unmindwipe);
 // Health/body recreation must retain the player's saved choice, even after
 // vanilla worldgen reset the local unchipped presentation.
 ChipState.ApplyGameplay(this);
+if (wasDead && body.alive)
+    RevivalControl.Queue(this, queueHeal ? RevivalControl.Path.Heal : RevivalControl.Path.Revive);
 #endif
 
 
@@ -1109,6 +1125,7 @@ log.warn($"Attempted to remind body state of {this} but theres no body.");
 public void Server_TeleportCharacter(Vector2 pos) {
 if (Util.IsInWorld()) {
 CreateCharacter();
+if (body == null || netBody == null) return;
 
 if (IsLocal) {
 UIInGame._DEV_FREECAM_CURPOS = pos;
@@ -1128,9 +1145,13 @@ WorldChunkSync.Server_CheckPlrPosChunk(this);
 Server_RemindPlayersCurrentState();
 }
 }
-public void Server_RespawnCharacter(Vector2 pos, bool level_transition = false) {
+public void Server_RespawnCharacter(Vector2 pos, bool level_transition = false) =>
+    Server_RespawnCharacter(pos, level_transition, false);
+
+internal void Server_RespawnCharacter(Vector2 pos, bool level_transition, bool merchantRevive) {
 if (Util.IsInWorld()) {
 CreateCharacter();
+if (body == null || netBody == null) return;
 
 if (level_transition && !Multiplayer.rules.RespawnKeepInventory) {
 Server_DropAllInventory();
@@ -1145,10 +1166,13 @@ bool should_unmindwipe = !Multiplayer.rules.RespawnKeepSkills;
 netBody.StopPiggyback();
 
 Server_ReviveCharacter(true, should_unmindwipe);
-// Layer exits force walking, which also disables vanilla Jump(). A dead
-// host keeps its own Body while the spectator camera controls a companion.
+#if FULLGAME
+RevivalControl.Queue(this, merchantRevive ? RevivalControl.Path.Merchant :
+    level_transition ? RevivalControl.Path.LayerTransition : RevivalControl.Path.Respawn);
+#else
 if (level_transition) body.forceWalk = false;
 body.ForceStand();
+#endif
 
 Server_TeleportCharacter(pos);
 #if FULLGAME
@@ -1164,7 +1188,7 @@ public void Server_DropAllInventory() {
 body?.Body_DropAllItems();
 }
 public void Server_HealCharacter() {
-Server_ReviveCharacter(false);
+ReviveCharacter(false, false, true);
 }
 
 
@@ -1380,6 +1404,12 @@ if (Net.IsServer) PlayerCheckpoint.ForgetGear(this);
 }
 }
 
+internal static void AnnounceDeparture(string playerName, Color24 playerColor) {
+string msg = $"{Chat.AddColorTags(playerColor, playerName)}<parsebreak> {Chat.AddColorTags(Chat.DefaultChatColors.Server, "<key:plr_left>")}";
+Multiplayer.DoMultiplayerStatusMessageLog(Lang.ParseTaggedString(msg));
+Chat.Server_ChatAnnouncement(msg);
+}
+
 public void OnDestroy() {
 #if FULLGAME
 JoinSpawnProtection.Cancel(this);
@@ -1405,11 +1435,11 @@ log.error($"{nameof(ScavPlayer)}.{nameof(OnDestroy)}: OnPlayerLeft event: " + e.
 OnPlayerLeftUE?.Invoke(this);
 
 try {
-if (Net.IsServer && Net.IsRunning) {
-string msg = $"{Chat.AddColorTags(playerColor, playerName)}<parsebreak> {Chat.AddColorTags(Chat.DefaultChatColors.Server, "<key:plr_left>")}";
-Multiplayer.DoMultiplayerStatusMessageLog(Lang.ParseTaggedString(msg));
-Chat.Server_ChatAnnouncement(msg);
-}
+if (Net.IsServer && Net.IsRunning
+#if FULLGAME
+    && !QuietLoadDeparture
+#endif
+) AnnounceDeparture(playerName, playerColor);
 } catch (Exception e) {
 log.error($"{nameof(ScavPlayer)}.{nameof(OnDestroy)}: disconnect handling: " + e.ToString());
 }

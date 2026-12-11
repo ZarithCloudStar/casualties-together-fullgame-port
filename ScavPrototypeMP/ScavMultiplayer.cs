@@ -1,4 +1,4 @@
-﻿
+
 using BepInEx;
 using BepInEx.Logging;
 using CasualtiesMultiplayerAPI;
@@ -537,6 +537,9 @@ static NetBody selected_person_for_the_fucking_devautoaim_keybind_tging = null;
 void Update() {
 
 Net.DoUpdate();
+#if FULLGAME
+if (LoadReconnect.Waiting) return;
+#endif
 
 if (ConsoleScript.instance?.active == true) {
 Con.UpdatePlayerListAutocomplete();
@@ -1165,6 +1168,9 @@ log.error("Main GUI Error: " + e.ToString());
 
 private void OnGUI() {
 if (DedicatedServer.Active) return;
+#if FULLGAME
+if (LoadReconnectLoading.BlocksInput) return;
+#endif
 if (HostTransferUI.BlocksClosingInput && Event.current?.isMouse == true) Event.current.Use();
 
 if (Con.IsConsoleOpen()) {
@@ -1205,7 +1211,12 @@ credentials_buffer.Put(CLIENT_JOIN_SECRET, true);
 credentials_buffer.PutArray(GetModGUIDs());
 
 // Optional tail in the existing intro payload; demo's wire layout is unchanged.
-if (Util.GameIsFull()) credentials_buffer.Put(CharacterSelection.Local);
+if (Util.GameIsFull()) {
+    credentials_buffer.Put(CharacterSelection.Local);
+#if FULLGAME
+    LoadReconnect.WriteIntro(credentials_buffer);
+#endif
+}
 
 
 credentials_buffer.CompressWriter(l);
@@ -1223,6 +1234,12 @@ public Color24 color;
 public string[] modlist;
 public HashSet<string> modlist_hashset;
 public byte characterSelected;
+#if FULLGAME
+internal Guid loadToken, loadMember, loadTicket;
+internal ushort loadPlayer;
+internal ulong loadSteam;
+internal LoadReconnect.Member loadReturner;
+#endif
 }
 
 public static bool ReadClientConnectIntroductionPacket(NetDataReader credentialsBuffer, ref IntroductionPlayerInfo userInfo) {
@@ -1232,6 +1249,12 @@ userInfo.userName = "NONAME";
 userInfo.secret = "0";
 userInfo.modlist = null;
 userInfo.characterSelected = 0;
+#if FULLGAME
+userInfo.loadToken = userInfo.loadMember = userInfo.loadTicket = Guid.Empty;
+userInfo.loadPlayer = 0;
+userInfo.loadSteam = 0;
+userInfo.loadReturner = null;
+#endif
 bool aaaaaaaaaaa = true;
 try {
 credentialsBuffer.Get(out userInfo.fileHash);
@@ -1246,6 +1269,16 @@ credentialsBuffer.TryGetStringArray(out userInfo.modlist);
 }
 if (Util.GameIsFull() && !credentialsBuffer.EndOfData) {
 credentialsBuffer.Get(out userInfo.characterSelected);
+#if FULLGAME
+    if (!credentialsBuffer.EndOfData) {
+        userInfo.loadToken = credentialsBuffer.GetGuid();
+        userInfo.loadMember = credentialsBuffer.GetGuid();
+        userInfo.loadTicket = credentialsBuffer.GetGuid();
+        userInfo.loadPlayer = credentialsBuffer.GetUShort();
+        userInfo.loadSteam = credentialsBuffer.GetULong();
+        if (userInfo.loadToken == Guid.Empty || !credentialsBuffer.EndOfData) return false;
+    }
+#endif
 }
 } catch (Exception e) {
 aaaaaaaaaaa = false;
@@ -1275,7 +1308,11 @@ cn = "数据损坏，通常意味着版本不兼容。";
 return cn == null ? "" : "\n" + cn;
 }
 
-public static bool ValidateClientConnectIntroductionPacket(NetDataReader reader, ref IntroductionPlayerInfo userInfo, out string deny_reason, bool check_name = true, bool userHasMasterKey = false) {
+public static bool ValidateClientConnectIntroductionPacket(NetDataReader reader, ref IntroductionPlayerInfo userInfo, out string deny_reason, bool check_name = true, bool userHasMasterKey = false) =>
+    ValidateClientConnectIntroductionPacket(reader, ref userInfo, out deny_reason, check_name, userHasMasterKey, 0);
+
+internal static bool ValidateClientConnectIntroductionPacket(NetDataReader reader, ref IntroductionPlayerInfo userInfo,
+    out string deny_reason, bool check_name, bool userHasMasterKey, ulong authenticatedSteamId) {
 userInfo.userName = "EMPTY_STRING";
 userInfo.color = Color24.black;
 deny_reason = $"Server broke or some shi ig.";
@@ -1329,6 +1366,15 @@ return false;
 }
 }
 
+#if FULLGAME
+if (Util.GameIsFull()) {
+    LoadReconnect.Approve(ref userInfo, authenticatedSteamId, out string loadRejection);
+    if (loadRejection != null) {
+        deny_reason = loadRejection;
+        return false;
+    }
+}
+#endif
 if (!userHasMasterKey) {
 if (Multiplayer.SERVER_TOGGLE_ENFORCE_MODLIST && !userHasMasterKey) {
 var hostRequired = GetRequiredModGUIDs();
@@ -1348,12 +1394,20 @@ return false;
 #if TESTING
 log.l($"plr {userInfo.userName}  DISCORD SECRET TEST:{userInfo.secret} ");
 #endif
-if (Multiplayer.SERVER_JOIN_SECRETS.Contains(userInfo.secret)) {
+if (
+#if FULLGAME
+    userInfo.loadReturner == null &&
+#endif
+    Multiplayer.SERVER_JOIN_SECRETS.Contains(userInfo.secret)) {
 // move it to the front to get removed faster
 Multiplayer.SERVER_JOIN_SECRETS.Remove(userInfo.secret);
 Multiplayer.SERVER_JOIN_SECRETS.Insert(0, userInfo.secret);
 } else {
+#if FULLGAME
+if (!LoadReconnectWindow.PasswordAccepted(userInfo.loadReturner != null, Multiplayer.INPUT_PASSWORD, userInfo.password)) {
+#else
 if (!String.IsNullOrEmpty(Multiplayer.INPUT_PASSWORD) && userInfo.password != Multiplayer.INPUT_PASSWORD) {
+#endif
 deny_reason = ($"Wrong password.");
 return false;
 }

@@ -171,6 +171,10 @@ public static class Lang {
         return false;
     }
     public static void MsgTryParse(ref string message) {
+        if (CasualtiesMultiplayerAPI.BattleRoyaleMessages.TryTranslate(message, key => Get(key, true), out var roundMessage)) {
+            message = roundMessage;
+            return;
+        }
         if (message.StartsWith(TRANSLATION_KEY_MSG_MARK)) {
             message = Lang.Get(message.Substring(TRANSLATION_KEY_MSG_MARK.Length));
         } else {

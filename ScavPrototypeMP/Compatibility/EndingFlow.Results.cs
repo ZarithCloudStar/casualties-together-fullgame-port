@@ -13,6 +13,9 @@ internal static partial class EndingFlow {
     static PlayerCamera resultCamera;
     internal static bool IsFinished => Active && initialized && State.phase == EndingPhase.Finished;
     internal static bool SettlementLocked => IsFinished || (Active && State.phase == EndingPhase.Narrative);
+    internal static bool BlocksRevivalControl => Active && (State.completed || State.phase is
+        EndingPhase.Breach or EndingPhase.Narrative or EndingPhase.Surgery or EndingPhase.Escape or
+        EndingPhase.Escaping or EndingPhase.Finished);
 
     internal static void Finish(byte type, string reason) {
         if (!Active || !Net.IsServer || State.phase == EndingPhase.Finished || State.phase == EndingPhase.Failed || type < 1 || type > 3) return;
@@ -194,7 +197,6 @@ internal static partial class EndingFlow {
             // Any teammate may shoot after the shared dialogue. Eligibility is
             // checked against the cargo owner's chip on the server.
             cam.blockItemUsage = !State.labDialogueComplete;
-            if (cam.body != null) cam.body.forceWalk = true;
         }
         if (Net.IsServer) {
             // The original ForceBaseStats uses the camera body. Apply its safe
@@ -220,7 +222,23 @@ internal static class World_NativeEndingPatch {
     static bool Prefix(MethodBase __originalMethod, ref IEnumerator __result) => EndingFlow.InterceptNativeEnding(__originalMethod.Name, ref __result);
 }
 [HarmonyPatch(typeof(PlayerCamera), "HandleDeathScreen")]
-internal static class Ending_KeepResultPatch { static bool Prefix() => !EndingFlow.SettlementLocked; }
+internal static class Ending_KeepResultPatch {
+    static bool Prefix(PlayerCamera __instance, out bool __state) {
+        __state = __instance.didDeathScreen;
+        if (EndingFlow.SettlementLocked) return false;
+        if (!Net.IsClient || !Util.GameIsFull()) return true;
+
+        var local = ScavPlayer.LocalPlayer?.body;
+        // Vanilla reads the camera body, which can be a spectator target or a loading body.
+        return local != null && __instance.body == local &&
+            !SharedMain.LocalWorldIsGenerating && (!UIInGame.SpectatorModeActive || local.alive);
+    }
+
+    static void Postfix(PlayerCamera __instance, bool __state) {
+        if (Net.IsClient && Util.GameIsFull() && __state != __instance.didDeathScreen)
+            log.l($"[death-screen] active={__instance.didDeathScreen} localAlive={ScavPlayer.LocalPlayer?.body?.alive} spectator={UIInGame.SpectatorModeActive}");
+    }
+}
 
 [HarmonyPatch(typeof(UIInGame), nameof(UIInGame.StartSpectatorMode))]
 internal static class Ending_NoSpectatorAfterResultPatch { static bool Prefix() => !EndingFlow.SettlementLocked; }

@@ -1272,6 +1272,7 @@ namespace Together {
             LobbyNavigation.Tick();
             WorldSnapshotTransfer.TickClientLoad();
             EndingFlow.Tick();
+            RevivalControl.Tick();
 #if TESTING
             EndingFlowTests.Tick();
 #endif

@@ -40,6 +40,9 @@ internal sealed class SkinCatalogBrowser {
     internal static bool IsOpen => active?.screen != null && active.screen.IsOpen;
 
     internal static bool Open(Transform parent, int species, Action restoreMenu, bool startInLocalLibrary = false) {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) return false;
+#endif
         if (IsOpen || Together.Net.IsDedicatedServer || parent == null ||
             CuCoreRuntime.Assembly != typeof(CUCoreUI).Assembly || CUCoreUI.OpenScreens.Any(ui => ui.IsOpen))
             return false;
@@ -79,6 +82,24 @@ internal sealed class SkinCatalogBrowser {
 
     internal static void Close() => active?.screen?.Close();
 
+#if FULLGAME
+    internal static void HideForLoad() {
+        if (active == null) return;
+        LoadReconnectLoading.SuppressUi(active.screen?.Root);
+        LoadReconnectLoading.SuppressUi(active.slotPicker?.Root);
+        LoadReconnectLoading.SuppressUi(active.inputShield);
+    }
+
+    internal static void CloseForSceneDuringLoad() {
+        if (active == null) return;
+        LoadReconnectLoading.ForgetUi(active.screen?.Root);
+        LoadReconnectLoading.ForgetUi(active.slotPicker?.Root);
+        LoadReconnectLoading.ForgetUi(active.inputShield);
+        active.restoreMenu = null;
+        Close();
+    }
+#endif
+
     void CreateInputShield(Transform parent) {
         inputShield = new GameObject("SkinCatalogInputShield", typeof(RectTransform), typeof(Image));
         var rect = (RectTransform)inputShield.transform;
@@ -103,6 +124,12 @@ internal sealed class SkinCatalogBrowser {
     }
 
     internal static void Tick() {
+#if FULLGAME
+        if (LoadReconnectLoading.BlocksInput) {
+            HideForLoad();
+            return;
+        }
+#endif
         if (!IsOpen)
             return;
         if (Input.GetKeyDown(KeyCode.Escape) && active.slotPicker?.IsOpen == true) {

@@ -448,6 +448,7 @@ ApplyNameAndColor(playerName, plr.playerColor);
 unchipped = plr.unchipped;
 #if FULLGAME
 ChipState.ApplyGameplay(plr);
+RevivalControl.Queue(plr, RevivalControl.Path.NewBody);
 #endif
 
 ScavPlayer.BodyToPlayerDict[body] = plr;
@@ -1437,6 +1438,7 @@ public static float DistanceForNearBodies = 40;
 public List<NetBody> NearBodies = new(); // only living btw
 public bool NearBodiesDistanceIs5 = false;
 protected bool last_alive = true;
+internal uint LifeSequence { get; private set; }
 protected bool last_sleep = false;
 // realtimeSinceStartup when this body entered solo-sleep bonus; -1 when awake / together-sleep
 internal float soloSleepBonusStart = -1f;
@@ -1489,6 +1491,7 @@ UpdateBodyTempShare();
 }
 
 
+GodmodeHealing.ProtectFromDeath(this, last_alive);
 if (body.alive != last_alive) {
 butchering_dropmeat_skip_counter = 0;
 
@@ -1502,6 +1505,7 @@ if (!body.alive && last_alive) {
 OnDeath();
 } else {
 // воскрес
+LifeSequence++;
 #if FULLGAME
 if (Net.IsServer) {
 harvestedVitalParts = 0;
