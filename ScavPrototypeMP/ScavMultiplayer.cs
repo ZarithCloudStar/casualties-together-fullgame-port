@@ -490,6 +490,7 @@ SERVER_JOIN_SECRETS.RemoveAt(0);
 
 void Start() {
 InvokeRepeating(nameof(Update2s), 0.1f, 2);
+if (DedicatedServer.Active) return;
 
 if (!Plugin.plrname_override) {
 #if RELEASE
@@ -605,12 +606,15 @@ PlayerCamera.main.woundView.GetComponent<WoundView>().UpdateView();
 
 
 
-public static bool AdditionalApprovalCheck(ref NetDataReader reader, string plrname, ref string reject_reason) {
+public static bool AdditionalApprovalCheck(ref NetDataReader reader, string plrname, ref string reject_reason) =>
+    AdditionalApprovalCheck(ref reader, plrname, ref reject_reason, false);
+
+internal static bool AdditionalApprovalCheck(ref NetDataReader reader, string plrname, ref string reject_reason, bool transferReturner) {
 if (reject_reason == null) {
 reject_reason = "Connection rejected";
 }
 
-if (Util.IsInWorld() && !rules.LateJoinAllowed) {
+if (Util.IsInWorld() && !rules.LateJoinAllowed && !transferReturner) {
 reject_reason = "Game is already in progress.";
 return false;
 }
@@ -843,7 +847,11 @@ y += elsize;
 }
 
 
-if (verbose && DEV_VERBOSE_SHOW_CURSOR_INFO) {
+if (verbose && DEV_VERBOSE_SHOW_CURSOR_INFO
+#if FULLGAME
+    && !Together.UI.P6.P6Screens.OwnsInput && !PlayerRadial.IsOpen
+#endif
+) {
 var yy = Screen.height - UnityEngine.Input.mousePosition.y + elsize;
 if (Util.TryGetLocalBody(out var _)) {
 
@@ -1156,6 +1164,8 @@ log.error("Main GUI Error: " + e.ToString());
 
 
 private void OnGUI() {
+if (DedicatedServer.Active) return;
+if (HostTransferUI.BlocksClosingInput && Event.current?.isMouse == true) Event.current.Use();
 
 if (Con.IsConsoleOpen()) {
 return;
@@ -2139,6 +2149,7 @@ GlobalDark_Awake_MultiplayerPatch.SetBetaBuildMPText();
 
 
 public static void OnSceneLoaded(Scene a, LoadSceneMode b) {
+DedicatedServer.PrepareScenePresentation(a);
 
 #if DEBUG
 Plugin.log.LogWarning("DEV: SCENE LOADED");
@@ -2178,7 +2189,7 @@ ScavPlayer.BodyToPlayerDict[PlayerCamera.main.body] = ScavPlayer.LocalPlayer;
 if (is_world) {
 
 try { // make the multiplicator of player image
-WorldGeneration.world.loadingObject.GetOrAddComponent<LoadingScreenSpecimenDuplicator>();
+if (!DedicatedServer.Active) WorldGeneration.world.loadingObject.GetOrAddComponent<LoadingScreenSpecimenDuplicator>();
 } catch (Exception e) {
 log.error("LoadingScreenCreatureDuplicator -> \n" + e.ToString());
 }
@@ -2198,7 +2209,7 @@ Plugin.log.LogInfo("Run settings: " + WorldMP.CompileRunSettings());
 
 
 if (Net.IsDedicatedServer) {
-UIInGame.StartSpectatorMode();
+if (!DedicatedServer.Active) UIInGame.StartSpectatorMode();
 } else {
 // NetBody is MP-only. Adding it in single-player would let the shared
 // temperature/sleep/name-tag paths run without a session.

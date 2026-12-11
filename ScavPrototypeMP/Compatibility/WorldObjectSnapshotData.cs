@@ -70,12 +70,16 @@ internal sealed class WorldObjectRecord {
     public float[] position, rotation, scale;
     public float condition, wetAge;
     public bool favourited;
+    public bool chipSite;
     public string label;
     public int swatch, sortingOrder, corpseSprite = -1;
     public bool hasRigid, simulated;
     public int rigidType;
     public float[] velocity;
     public float angularVelocity;
+    // Optional on older records, where an already released stalactite's hit status was unknown.
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public bool? stalactiteImpactSpent;
     public float[] spriteSize;
     public float[][] climbPoints;
     public float climbVelocity;

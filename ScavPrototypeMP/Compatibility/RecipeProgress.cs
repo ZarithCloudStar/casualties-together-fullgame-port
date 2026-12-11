@@ -24,6 +24,7 @@ internal static class RecipeProgress {
     static readonly ConditionalWeakTable<Body, object> readyBodies = new();
     static int revision = 1;
     static readonly Dictionary<knetid, int> sent = new();
+    internal static void ForgetRecipient(knetid client) => sent.Remove(client);
     static bool sharedReceived, openPending;
     static float nextRequest;
     // A worldgen-baseline state packet can arrive before Recipes.SetUpRecipes().
@@ -213,6 +214,8 @@ internal static class RecipeProgress {
     internal static void BodyReady(NetBody body) {
         readyBodies.GetOrCreateValue(body.body);
         GrantMissingBlueprintXp(body.plr);
+        // A late joiner still gets the one-shot scanner INT/recipe after restore.
+        NanoScannerSync.OnBodyReady(body);
     }
 
     internal static void ReceiveLearned(int index) {

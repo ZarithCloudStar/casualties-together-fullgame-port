@@ -10,137 +10,184 @@ public sealed class SkinSpriteReplacer : MonoBehaviour {
     public IReadOnlyDictionary<string, Sprite> Sprites { get; private set; }
 
     internal bool IsTail { get; private set; }
-    private Sprite _tailSource;
-    private Sprite _tailStock;
-    private Sprite _alignedTail;
-    private Texture2D _tailPadding;
+    Body _owner;
+    Limb _limb;
+    WearableSkinBinding _wearable;
+    bool _writing;
+    bool _stockKnown;
+    bool _organic;
+    Sprite _shown;
+    SpriteMatch _tailRight, _tailLeft, _itemArt;
 
     public static SkinSpriteReplacer Attach(SpriteRenderer renderer,
-        IReadOnlyDictionary<string, Sprite> sprites) {
+        IReadOnlyDictionary<string, Sprite> sprites) => Attach(renderer, sprites, SkinArt.BodyFor(renderer));
+
+    internal static SkinSpriteReplacer Attach(SpriteRenderer renderer,
+        IReadOnlyDictionary<string, Sprite> sprites, Body owner, WearableSkinBinding wearable = null) {
         SkinSpriteReplacer replacer = renderer.GetComponent<SkinSpriteReplacer>();
         if (replacer == null) {
             replacer = renderer.gameObject.AddComponent<SkinSpriteReplacer>();
         }
 
-        // keep the first stock sprite. a later skin names the renderer experiment*, and
-        // looking that name up again would stick an experiment limb on a dune or milky.
-        Sprite current = renderer != null ? renderer.sprite : null;
-        if (current != null) {
-            DefaultSpriteExport.Capture(current);
-        }
-        if (replacer.Original == null || IsDestroyed(replacer.Original)) {
-            if (current != null && DefaultSpriteExport.TryGetStock(current.name, out Sprite stock)) {
-                replacer.Original = stock;
-            } else {
-                replacer.Original = current;
-            }
-        }
-
-        if (replacer.Original != null) {
-            DefaultSpriteExport.Capture(replacer.Original);
-        }
+        replacer.RememberNative(renderer.sprite);
+        if (!replacer._stockKnown && renderer.sprite != null &&
+            DefaultSpriteExport.TryGetStock(SkinArt.Right(renderer.sprite).name, out var stock))
+            replacer.RememberNative(stock);
 
         replacer.Renderer = renderer;
-        replacer.IsTail = renderer.GetComponent<TailScript>() != null;
+        replacer._owner = owner;
+        replacer._limb = SkinArt.LimbFor(renderer);
+        replacer._organic = SkinArt.IsOrganic(replacer._limb);
+        replacer._wearable = wearable;
+        replacer.IsTail = wearable == null && renderer.GetComponent<TailScript>() != null;
+        if (!ReferenceEquals(replacer.Sprites, sprites))
+            replacer.ClearMatches();
         replacer.Sprites = sprites;
         return replacer;
     }
 
     public void SetSprites(IReadOnlyDictionary<string, Sprite> sprites) {
+        if (!ReferenceEquals(Sprites, sprites))
+            ClearMatches();
         Sprites = sprites;
         Apply();
     }
 
     public void Apply() {
         Active = true;
-        if (Renderer == null) {
+        if (Renderer == null || !_stockKnown) {
             return;
         }
-
-        Sprite stock = ResolveStock();
-        if (IsTail && stock != null) {
-            Renderer.sprite = ReplaceTail(stock);
-            return;
-        }
-
-        if (stock != null) {
-            Renderer.sprite = stock;
-        }
-
-        if (Renderer.sprite == null || Sprites == null) {
-            return;
-        }
-
-        if (Sprites.TryGetValue(Renderer.sprite.name, out Sprite replacement) &&
-            !IsDestroyed(replacement)) {
-            Renderer.sprite = replacement;
-        }
+        Write(Select(Original));
     }
 
     public void Restore() {
         Active = false;
-        if (Renderer == null) {
-            return;
-        }
-
-        Sprite stock = ResolveStock();
-        if (stock != null) {
-            Renderer.sprite = stock;
-        }
+        if (Renderer != null && _stockKnown)
+            Write(Original);
+        ClearMatches();
     }
 
-    private Sprite ResolveStock() {
-        if (Original != null && !IsDestroyed(Original)) {
-            if (DefaultSpriteExport.TryGetStock(Original.name, out Sprite stock)) {
-                Original = stock;
-                return stock;
-            }
-
-            return Original;
-        }
-
-        if (Renderer != null && Renderer.sprite != null &&
-            DefaultSpriteExport.TryGetStock(Renderer.sprite.name, out Sprite captured)) {
-            Original = captured;
-            return captured;
-        }
-
-        return null;
-    }
-
-    internal Sprite ReplaceTail(Sprite stock) {
-        if (stock == _alignedTail && _alignedTail != _tailStock) return stock;
-        if (Sprites == null || !Sprites.TryGetValue(stock.name, out var source) || source == null) {
-            ReleaseTail();
-            return stock;
-        }
-
-        if (_tailSource != source || _tailStock != stock || _alignedTail == null) {
-            ReleaseTail();
-            _tailSource = source;
-            _tailStock = stock;
-            _alignedTail = SkinTailAlignment.Align(stock, source, out _tailPadding);
-        }
-        return _alignedTail;
-    }
-
-    private void ReleaseTail() {
-        if (_alignedTail != null && _alignedTail != _tailStock) Destroy(_alignedTail);
-        if (_tailPadding != null) Destroy(_tailPadding);
-        _alignedTail = null;
-        _tailPadding = null;
-        _tailSource = null;
-        _tailStock = null;
-    }
-
-    private static bool IsDestroyed(Sprite sprite) {
-        // unity fake-null for destroyed objects.
-        return sprite == null;
-    }
-
-    private void OnDestroy() {
+    internal void Detach() {
         Restore();
-        ReleaseTail();
+        Sprites = null;
+        _owner = null;
+        _limb = null;
+        _wearable = null;
+    }
+
+    void RememberNative(Sprite value) {
+        if (SkinArt.IsCustom(value) || (value != null && ReferenceEquals(value, _shown) && value != Original))
+            return;
+        Original = value;
+        _stockKnown = true;
+    }
+
+    internal Sprite Intercept(Sprite value) {
+        if (_writing)
+            return value;
+        RememberNative(value);
+        if (!Active)
+            return value;
+        _shown = Select(value);
+        return _shown;
+    }
+
+    Sprite Select(Sprite value) {
+        _organic = SkinArt.IsOrganic(_limb);
+        if (value == null)
+            return null;
+        if (!_organic || (_wearable != null && !_wearable.CanPaint(Renderer)))
+            return SkinArt.IsCustom(value) && _stockKnown ? Original : value;
+        if (_wearable != null) {
+            Sprite native = SkinArt.IsCustom(value) && _stockKnown ? Original : value;
+            if (native == null)
+                return null;
+            return Sprites != null && Sprites.TryGetValue(native.name, out var item) && item != null
+                ? _itemArt.Match(native, item, tail: false) : native;
+        }
+
+        Sprite basis = SkinArt.Right(value);
+        Sprite art = Sprites != null && Sprites.TryGetValue(basis.name, out var found) && found != null ? found : basis;
+        Sprite chosen = SkinArt.ForFacing(art, _owner != null ? _owner : SkinArt.BodyFor(Renderer));
+        if (!IsTail || chosen == basis)
+            return chosen;
+        Sprite stock = _stockKnown && Original != null ? Original : basis;
+        return chosen == art ? _tailRight.Match(stock, chosen, tail: true) : _tailLeft.Match(stock, chosen, tail: true);
+    }
+
+    internal void RefreshFacing() {
+        if (!Active || Renderer == null || _wearable != null)
+            return;
+        if (IsTail) {
+            Apply();
+        } else if (SkinArt.IsCustom(Renderer.sprite)) {
+            Body owner = _owner != null ? _owner : SkinArt.BodyFor(Renderer);
+            Sprite next = SkinArt.IsOrganic(_limb) ? SkinArt.ForFacing(Renderer.sprite, owner) : Original;
+            if (next != Renderer.sprite)
+                Write(next);
+        }
+    }
+
+    internal void RefreshLimb() {
+        if (Active && Renderer != null && _organic != SkinArt.IsOrganic(_limb))
+            Apply();
+    }
+
+    void Write(Sprite sprite) {
+        _writing = true;
+        try {
+            if (Renderer.sprite != sprite)
+                Renderer.sprite = sprite;
+            _shown = sprite;
+        } finally {
+            _writing = false;
+        }
+    }
+
+    void ClearMatches() {
+        _tailRight.Release();
+        _tailLeft.Release();
+        _itemArt.Release();
+    }
+
+    void OnDestroy() => Restore();
+
+    struct SpriteMatch {
+        Sprite stock, source, matched;
+        Texture2D padding;
+
+        internal Sprite Match(Sprite stockSprite, Sprite art, bool tail) {
+            if (stock == stockSprite && source == art && matched != null)
+                return matched;
+            Release();
+            stock = stockSprite;
+            source = art;
+            if (tail) {
+                matched = SkinTailAlignment.Align(stock, source, out padding);
+            } else {
+                Vector2 pivot = stock.rect.width > 0 && stock.rect.height > 0
+                    ? new Vector2(stock.pivot.x / stock.rect.width, stock.pivot.y / stock.rect.height)
+                    : Vector2.one * 0.5f;
+                matched = Sprite.Create(source.texture, source.rect, pivot, stock.pixelsPerUnit);
+                matched.name = source.name;
+            }
+            if (matched != null && matched != stock && matched != source)
+                SkinArt.Track(matched);
+            return matched != null ? matched : stock;
+        }
+
+        internal void Release() {
+            if (!ReferenceEquals(matched, null) && !ReferenceEquals(matched, stock) && !ReferenceEquals(matched, source)) {
+                SkinArt.Forget(matched);
+                if (matched != null)
+                    Destroy(matched);
+            }
+            if (padding != null)
+                Destroy(padding);
+            stock = source = matched = null;
+            padding = null;
+        }
     }
 }
 
@@ -150,17 +197,12 @@ internal static class SkinSpritePatch {
         DefaultSpriteExport.Capture(value);
 
         SkinSpriteReplacer replacer = __instance.GetComponent<SkinSpriteReplacer>();
-        if (replacer == null || !replacer.Active || value == null || replacer.Sprites == null) {
+        if (replacer != null && replacer.Renderer == __instance && replacer.Active) {
+            value = replacer.Intercept(value);
             return;
         }
-
-        if (replacer.IsTail) {
-            value = replacer.ReplaceTail(value);
-            return;
-        }
-
-        if (replacer.Sprites.TryGetValue(value.name, out Sprite replacement) && replacement != null) {
-            value = replacement;
-        }
+        if (SkinArt.HasTwins && SkinArt.IsCustom(value) && !SkinArt.IsSlotItemRenderer(__instance) &&
+            SkinArt.IsOrganic(SkinArt.LimbFor(__instance)))
+            value = SkinArt.ForFacing(value, SkinArt.BodyFor(__instance));
     }
 }

@@ -59,7 +59,11 @@ internal static class EndingFlowTests {
                 if (DropChipRegression.Active) DropChipRegression.TickPanel();
                 else CharacterLobby.ConfirmPanel();
             }
+            if (Net.IsServer && CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
+            if (Net.IsClient && CharacterLobby.LocalPlayerChosen && !CharacterLobby.LocalPlayerReady)
+                CharacterLobby.ToggleReady();
             if (Net.IsServer && !startingWorld && !CharacterReadyGate.Blocked &&
+                CharacterLobby.HostChosen && CharacterLobby.MissingReadyCount == 0 &&
                 ScavPlayer.ClientIdToPlayerDict.Count >= (DropChipRegression.Reloading ? 1 : 2) && PreRunScript.instance != null) {
                 if (Scenario.StartsWith("r14-") || Scenario.StartsWith("r18-") || Scenario.StartsWith("r19-") || Scenario.StartsWith("escape")) {
                     if (lobbyReadyAt == 0f) lobbyReadyAt = Time.unscaledTime + 3f;

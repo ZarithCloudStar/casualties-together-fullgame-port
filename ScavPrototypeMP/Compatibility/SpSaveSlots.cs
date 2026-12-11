@@ -14,7 +14,7 @@ namespace Together;
 // same SaveSlotMenu page, but the root is sp_save and each slot contains only
 // the vanilla save.sv. It never touches mp_save.
 internal static class SpSaveSlots {
-    internal static bool Enabled => Util.GameIsFull();
+    internal static bool Enabled => Util.GameIsFull() && !DedicatedServer.Active;
     static SaveSlotStore store;
     static int active, saveTarget, loading;
     static string saveName, writeDirectory;

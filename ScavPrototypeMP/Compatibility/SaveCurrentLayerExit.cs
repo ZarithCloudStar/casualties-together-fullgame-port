@@ -152,7 +152,9 @@ internal static class SaveCurrentLayerExit {
         var players = ScavPlayer.ClientIdToPlayerDict.Values.Where(p => p != null).ToArray();
         if (DeferredPlayerSaveRestore.InProgress || players.Any(p => p.body == null)) throw new InvalidOperationException("玩家角色尚未完成恢复。");
         var host = players.SingleOrDefault(p => p.IsLocal);
-        if (host == null) throw new InvalidOperationException("A local host body is required for the root save.");
+        if (host == null && DedicatedServer.Active)
+            host = players.OrderBy(p => p.GetPersistentId(), StringComparer.Ordinal).FirstOrDefault();
+        if (host == null && !DedicatedServer.Active) throw new InvalidOperationException("A local host body is required for the root save.");
         var bodies = players.Select(p => p.body).ToArray();
         string root = SavesystemPatch.mpsavefolder;
         string rules = Path.Combine(root, SavesystemPatch.mpsaveheaderfile);
@@ -201,11 +203,33 @@ internal static class SaveCurrentLayerExit {
             if (json.Value<int?>("biome") != layer) throw new IOException("Player checkpoint has the wrong layer: " + path);
             log.l($"SAVE-EXIT: player written name={player.playerName} layer={layer} bytes={new FileInfo(path).Length}");
         }
+        string rootSource = host != null ? Path.Combine(root, host.GetPersistentId(), "save.sv") : null;
+        if (DedicatedServer.Active) {
+            rootSource ??= FindDedicatedRoot(root, layer);
+            if (rootSource == null) throw new IOException("No player checkpoint for this layer is available to back the dedicated save.");
+            File.Copy(rootSource, rootSave, true);
+            File.SetLastWriteTimeUtc(rootSave, DateTime.UtcNow);
+        }
         var saved = Fresh(rootSave, rootBefore, true);
         if (saved.Value<int?>("biome") != layer || !File.ReadAllBytes(rootSave).SequenceEqual(
-            File.ReadAllBytes(Path.Combine(root, host.GetPersistentId(), "save.sv"))))
+            File.ReadAllBytes(rootSource)))
             throw new IOException("Root save does not match the host checkpoint.");
         if (!Stable(world) || world.biomeDepth != layer) throw new InvalidOperationException("Session changed before leaving.");
+    }
+
+    static string FindDedicatedRoot(string root, int layer) {
+        foreach (string folder in Directory.EnumerateDirectories(root, "STEAM_*")
+            .Where(dir => File.Exists(Path.Combine(dir, "save.sv")))
+            .OrderByDescending(dir => File.GetLastWriteTimeUtc(Path.Combine(dir, "save.sv")))) {
+            try {
+                var saved = SaveSlots.ReadRoot(folder);
+                if (saved.Value<int?>("biome") == layer && saved.Value<int?>("cId") == WoundView.view.cInfo[2])
+                    return Path.Combine(folder, "save.sv");
+            } catch (Exception ex) {
+                log.warn($"Dedicated skipped unreadable root candidate {Path.GetFileName(folder)}: {ex.Message}");
+            }
+        }
+        return null;
     }
 
     static string Hash(byte[] data) {

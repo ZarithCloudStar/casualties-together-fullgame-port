@@ -1126,7 +1126,7 @@ public static string UnitsDistance(float meters) {
         if (TryGetLocalBody(out var b)) {
             return b.transform.position;
         }
-        return Camera.main.transform.position;
+        return Camera.main != null ? (Vector2)Camera.main.transform.position : Vector2.zero;
     }
     public static bool IsLocalBodyAlive() {
         if (TryGetLocalBody(out var body)) {
@@ -1138,6 +1138,7 @@ public static string UnitsDistance(float meters) {
         return GetLocalBodyNullable();
     }
     public static Body GetLocalBodyNullable() {
+        if (DedicatedServer.Active) return null;
         // Spectator camera selection is presentation, never network ownership.
         // Keep the scene-start fallback until the local ScavPlayer has a body.
         if (Net.IsRunning && UIInGame.SpectatorModeActive)

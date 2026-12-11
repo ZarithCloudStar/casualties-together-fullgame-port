@@ -1,4 +1,3 @@
-using HarmonyLib;
 using LiteNetLib.Utils;
 using Together;
 
@@ -23,36 +22,32 @@ internal static class FixChunkFluid
 			return false;
 		try
 		{
-			if (!Try(syncchunk_coordinate, out object boxed) || !(boxed is NetDataWriter packed))
-				return false;
-			writer = packed;
-			return true;
+			return Try(syncchunk_coordinate, out writer);
 		}
 		catch (System.Exception ex)
 		{
 			ChunkWire.Note(ex);
+			writer = null;
 			return false;
 		}
 	}
 
 	// same pack as blocks, message id is the fluid chunk. does not send; the caller sends the writer we return.
-	private static bool Try(Vector2UInt8 coord, out object writer)
+	private static bool Try(Vector2UInt8 coord, out NetDataWriter writer)
 	{
 		writer = null;
 		byte[,] fluid = WorldChunkSync.fluid;
-		if (fluid == null || !ChunkWire.CanWrite())
+		if (fluid == null)
 			return false;
 
 		ChunkWire.Pack(fluid, coord.x * ChunkWire.Tiles, coord.y * ChunkWire.Tiles);
-		if (!FixUtilCompressDeflate.Try(ChunkWire.Raw, out byte[] compressed) || compressed == null)
+		if (!ChunkWire.TryCompress(true, coord.x, coord.y, out byte[] compressed))
 			return false;
 
-		writer = ChunkWire.Begin(NetmsgId.CLIENT_WorldFluidTilemapChunk);
-		if (writer == null || !ChunkWire.PutByte(writer, coord.x) || !ChunkWire.PutByte(writer, coord.y) || !ChunkWire.PutBytes(writer, compressed))
-		{
-			writer = null;
-			return false;
-		}
+		writer = Net.CreateWriter(NetmsgId.CLIENT_WorldFluidTilemapChunk);
+		writer.Put(coord.x);
+		writer.Put(coord.y);
+		writer.PutBytesWithLength(compressed);
 		Hits++;
 		return true;
 	}

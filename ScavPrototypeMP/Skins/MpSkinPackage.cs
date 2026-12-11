@@ -15,8 +15,36 @@ internal sealed class MpSkinPackage {
     internal string ContentHash;
     internal byte[] Zip;
     internal Dictionary<string, Sprite> Sprites;
+    internal readonly Dictionary<string, Sprite> LeftSprites = new(StringComparer.Ordinal);
+    internal readonly Dictionary<string, Sprite> ItemSprites = new(StringComparer.Ordinal);
     internal readonly HashSet<string> ColoredWoundSprites = new HashSet<string>();
     internal readonly List<Texture2D> Textures = new List<Texture2D>();
+
+    internal static bool CanShareCatalogArt(IReadOnlyDictionary<string, byte[]> art) {
+        if (!MpSkinRules.EntryCountOk(art.Count + 1))
+            return false;
+        int total = 0;
+        foreach (byte[] png in art.Values) {
+            if (!MpSkinRules.EntrySizeOk(png.Length))
+                return false;
+            total += png.Length;
+            if (!MpSkinRules.TotalSizeOk(total))
+                return false;
+        }
+        using var memory = new MemoryStream();
+        using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, true)) {
+            Write(archive, MpSkinProtocol.MarkerEntry, Encoding.UTF8.GetBytes(MpSkinProtocol.MarkerJson));
+            foreach (var file in art)
+                Write(archive, file.Key, file.Value);
+        }
+        byte[] bytes = memory.ToArray();
+        var package = FromZip(bytes, HashHex(bytes), "catalog validation");
+        if (package == null)
+            return false;
+        bool complete = package.Sprites.Count + package.LeftSprites.Count + package.ItemSprites.Count == art.Count;
+        package.Dispose();
+        return complete;
+    }
 
     internal static MpSkinPackage FromSlot(string slot) {
         string root = SpriteReplacerPlugin.SlotDirectory(slot);
@@ -24,31 +52,36 @@ internal sealed class MpSkinPackage {
             return null;
         }
 
-        using MemoryStream memory = new MemoryStream();
-        using (ZipArchive zip = new ZipArchive(memory, ZipArchiveMode.Create, true)) {
-            using SHA256 content = SHA256.Create();
-            ZipArchiveEntry marker = zip.CreateEntry(MpSkinProtocol.MarkerEntry);
-            using (StreamWriter writer = new StreamWriter(marker.Open(), Encoding.UTF8)) {
-                writer.Write(MpSkinProtocol.MarkerJson);
+        try {
+            using MemoryStream memory = new MemoryStream();
+            using (ZipArchive zip = new ZipArchive(memory, ZipArchiveMode.Create, true)) {
+                Write(zip, MpSkinProtocol.MarkerEntry, Encoding.UTF8.GetBytes(MpSkinProtocol.MarkerJson));
+                string editor = SkinEditorArtwork.Find(root);
+                if (editor != null && SkinEditorArtwork.TryRead(editor, SpriteReplacerPlugin.ActiveSpecies, out var art, out _)) {
+                    foreach (var file in art) {
+                        if (!file.Key.StartsWith(SkinArt.ItemsFolder + "/", StringComparison.Ordinal) ||
+                            !File.Exists(Path.Combine(root, file.Key)))
+                            Write(zip, file.Key, file.Value);
+                    }
+                } else {
+                    // Head wins the same PNG name in both folders.
+                    AddFolder(zip, root, "Head");
+                    AddFolder(zip, root, "Body");
+                    AddFolder(zip, root, "WoundView");
+                }
+                AddFolder(zip, root, SkinArt.ItemsFolder);
             }
-            // head files win when the same name sits in both folders, matching the local loader.
-            AddFolder(zip, Path.Combine(root, "Head"), "Head", content);
-            AddFolder(zip, Path.Combine(root, "Body"), "Body", content);
-            AddFolder(zip, Path.Combine(root, "WoundView"), "WoundView", content);
-        }
-
-        byte[] bytes = memory.ToArray();
-        if (!MpSkinRules.ZipSizeOk(bytes.Length)) {
+            if (!MpSkinRules.ZipSizeOk(memory.Length))
+                return null;
+            byte[] bytes = memory.ToArray();
+            MpSkinPackage package = FromZip(bytes, HashHex(bytes), SlotFolders.DisplayName(slot));
+            if (package != null)
+                package.Species = SpriteReplacerPlugin.ActiveSpecies;
+            return package;
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            SkinTrace.Problem("pack-file", ex.Message);
             return null;
         }
-
-        // decode here so host-stored packages have live Sprites (body-only slots included).
-        MpSkinPackage package = FromZip(bytes, HashHex(bytes), SlotFolders.DisplayName(slot));
-        if (package != null) {
-            package.Species = SpriteReplacerPlugin.ActiveSpecies;
-        }
-
-        return package;
     }
 
     internal static MpSkinPackage FromZip(byte[] zipBytes, string expectedHash, string setName) {
@@ -90,22 +123,24 @@ internal sealed class MpSkinPackage {
                 }
 
                 string[] parts = path.Split('/');
-                if (parts.Length != 2) {
+                if (parts.Length != 2 || !parts[1].EndsWith(".png", StringComparison.OrdinalIgnoreCase)) {
                     continue;
                 }
 
                 string folder = parts[0];
-                if (folder != "Body" && folder != "Head" && folder != "WoundView") {
+                if (folder != "Body" && folder != "Head" && folder != "WoundView" && folder != SkinArt.ItemsFolder) {
                     continue;
                 }
 
                 string name = Path.GetFileNameWithoutExtension(parts[1]);
-                // older saves put head pngs in the Body folder. the sprite name is what the body looks up.
-                if (!SkinImporter.IsPackableSpriteName(name)) {
+                bool isLeft = SkinArt.IsLeft(name);
+                if (!SkinImporter.IsPackageName(folder, name, supportsLeft)) {
                     continue;
                 }
 
-                if (package.Sprites.ContainsKey(name)) {
+                var map = folder == SkinArt.ItemsFolder ? package.ItemSprites : isLeft ? package.LeftSprites : package.Sprites;
+                string key = SkinArt.BaseName(name);
+                if (map.ContainsKey(key)) {
                     continue;
                 }
 
@@ -141,44 +176,31 @@ internal sealed class MpSkinPackage {
                     return Reject(package);
                 }
 
-                Texture2D texture = new Texture2D(2, 2, TextureFormat.RGBA32, false) {
-                    filterMode = FilterMode.Point
-                };
-
-                if (!ImageConversion.LoadImage(texture, data) ||
-                    !MpSkinRules.TextureSizeOk(texture.width, texture.height)) {
-                    UnityEngine.Object.Destroy(texture);
+                if (!SkinArt.TryDecode(data, name, out var sprite)) {
                     continue;
                 }
-
-                Sprite sprite = SkinImporter.CreateSourceSprite(texture, name);
-
-                package.Sprites[name] = sprite;
-                package.Textures.Add(texture);
-
-                if (folder == "WoundView" && HasColorPixels(texture)) {
+                map[key] = sprite;
+                package.Textures.Add(sprite.texture);
+                if (folder == "WoundView" && HasColorPixels(sprite.texture)) {
                     package.ColoredWoundSprites.Add(name);
                 }
             }
         } catch (Exception ex) {
-            SpriteReplacerPlugin.Log.LogWarning("Skin package failed: " + ex.Message);
+            (SpriteReplacerPlugin.Log ?? Plugin.Logger).LogWarning("Skin package failed: " + ex.Message);
             return Reject(package);
         }
 
         content.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
         package.ContentHash = Hex(content.Hash);
-        return package.Sprites.Count == 0 ? Reject(package) : package;
+        SkinArt.Link(package.Sprites, package.LeftSprites);
+        return package.Sprites.Count == 0 && package.ItemSprites.Count == 0 ? Reject(package) : package;
     }
 
     internal void Dispose() {
-        if (Sprites != null) {
-            foreach (Sprite sprite in Sprites.Values) {
-                if (sprite != null) {
-                    UnityEngine.Object.Destroy(sprite);
-                }
-            }
-            Sprites.Clear();
-        }
+        WearableSkinBinding.ReleaseMap(ItemSprites);
+        DisposeSprites(Sprites);
+        DisposeSprites(LeftSprites);
+        DisposeSprites(ItemSprites);
 
         ColoredWoundSprites.Clear();
 
@@ -190,12 +212,26 @@ internal sealed class MpSkinPackage {
         Textures.Clear();
     }
 
+    static void DisposeSprites(Dictionary<string, Sprite> map) {
+        if (map == null)
+            return;
+        foreach (Sprite sprite in map.Values) {
+            if (!ReferenceEquals(sprite, null)) {
+                SkinArt.Forget(sprite);
+                if (sprite != null)
+                    UnityEngine.Object.Destroy(sprite);
+            }
+        }
+        map.Clear();
+    }
+
     private static MpSkinPackage Reject(MpSkinPackage package) {
         package.Dispose();
         return null;
     }
 
-    private static void AddFolder(ZipArchive zip, string folder, string entryFolder, SHA256 content) {
+    private static void AddFolder(ZipArchive zip, string root, string entryFolder) {
+        string folder = Path.Combine(root, entryFolder);
         if (!Directory.Exists(folder)) {
             return;
         }
@@ -207,7 +243,7 @@ internal sealed class MpSkinPackage {
         System.Text.StringBuilder droppedNames = new System.Text.StringBuilder();
         foreach (string file in files) {
             string name = Path.GetFileNameWithoutExtension(file);
-            if (!SkinImporter.IsPackableSpriteName(name)) {
+            if (!SkinImporter.IsPackageName(entryFolder, name, supportsLeft: true)) {
                 dropped++;
                 if (dropped <= 8) {
                     if (droppedNames.Length > 0) {
@@ -218,13 +254,9 @@ internal sealed class MpSkinPackage {
                 continue;
             }
 
-            byte[] data = File.ReadAllBytes(file);
-            string entryName = entryFolder + "/" + Path.GetFileName(file);
-            HashPart(content, entryName, data);
-
-            ZipArchiveEntry entry = zip.CreateEntry(entryName);
-            using Stream target = entry.Open();
-            target.Write(data, 0, data.Length);
+            if (!MpSkinRules.EntrySizeOk(new FileInfo(file).Length))
+                throw new IOException("Skin PNG exceeds the existing entry limit: " + name);
+            Write(zip, entryFolder + "/" + Path.GetFileName(file), File.ReadAllBytes(file));
         }
 
         if (dropped > 0) {
@@ -232,6 +264,11 @@ internal sealed class MpSkinPackage {
                 + " dropped=" + dropped
                 + " names=" + droppedNames);
         }
+    }
+
+    static void Write(ZipArchive zip, string path, byte[] data) {
+        using Stream stream = zip.CreateEntry(path).Open();
+        stream.Write(data, 0, data.Length);
     }
 
     private static bool HasColorPixels(Texture2D tex) {
@@ -284,7 +321,7 @@ internal sealed class MpSkinPackage {
         return value.Length > 64 ? value.Substring(0, 64) : value;
     }
 
-    private static string HashHex(byte[] data) {
+    internal static string HashHex(byte[] data) {
         using SHA256 sha = SHA256.Create();
         return Hex(sha.ComputeHash(data));
     }

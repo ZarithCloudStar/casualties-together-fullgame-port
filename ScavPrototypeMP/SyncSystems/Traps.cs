@@ -1051,82 +1051,222 @@ public static class SoundCannon_Update_MultiplayerPatch {
 
 
 
-[HarmonyPatch(typeof(StalactiteDropper), nameof(StalactiteDropper.Drop))]
-public static class StalactiteDropper_Drop_MultiplayerPatch {
-
-    static void Prefix(StalactiteDropper __instance) {
-        if (Multiplayer.IsNetworkActiveAndIsClient()) {
-            if (NetObjectRegistry.TryGetSyncInfoOrRegister(__instance,out var si) ) {
-                si.SetIgnoreTimeForRoundTrip(1.0f + Vector2.Distance(__instance.transform.position,PlayerCamera.main.transform.position) * 0.3f ); // let it hit the local player , ima make the damage client authoritative 
-            
-            }
-        }
-    }
-
+[HarmonyPatch(typeof(StalactiteDropper), nameof(StalactiteDropper.OnWillRenderObject))]
+static class StalactiteDropper_OnWillRenderObject_MultiplayerPatch {
+    static bool Prefix() => !Net.IsRunning;
 }
 
-[HarmonyPatch(typeof(StalactiteDropper), nameof(StalactiteDropper.OnWillRenderObject))]
-public static class StalactiteDropper_OnWillRenderObject_MultiplayerPatch {
+[HarmonyPatch(typeof(StalactiteDropper), nameof(StalactiteDropper.CheckSeating))]
+static class StalactiteDropper_CheckSeating_MultiplayerPatch {
+    static bool Prefix(StalactiteDropper __instance) =>
+        !Net.IsRunning || StalactiteMultiplayer.CanCheckSeating(__instance);
+}
 
-    static void Prefix(StalactiteDropper __instance) {
-        if (Multiplayer.IsNetworkActiveAndIsClient() && 
-            __instance.GetComponent<Rigidbody2D>().bodyType != RigidbodyType2D.Dynamic // check if its still attached to the ceiling
-        ) {
+[HarmonyPatch(typeof(StalactiteDropper), nameof(StalactiteDropper.Drop))]
+static class StalactiteDropper_Drop_MultiplayerPatch {
+    static bool Prefix(StalactiteDropper __instance, out bool __state) {
+        __state = Net.IsRunning && StalactiteMultiplayer.CanDrop(__instance);
+        return !Net.IsRunning || __state;
+    }
 
-            //OG: StalactiteDropper.OnWillRenderObject V5t4 
-            RaycastHit2D raycastHit2D = Physics2D.Raycast(__instance.transform.position, Vector2.down, 40f, LayerMask.GetMask("Body", "Limb"));
-            if ((bool)raycastHit2D ) {
+    static void Postfix(StalactiteDropper __instance, bool __state) {
+        if (__state && __instance.dropped)
+            StalactiteMultiplayer.DidDrop(__instance);
+    }
+}
 
-                if (NetObjectRegistry.TryGetSyncInfoOrRegister(__instance, out var si)) {
+[HarmonyPatch(typeof(StalactiteDropper), "Start")]
+static class StalactiteDropper_Start_MultiplayerPatch {
+    static bool Prefix(StalactiteDropper __instance) =>
+        !Net.IsRunning || !StalactiteMultiplayer.WasRestored(__instance);
+}
 
-                    // check if its actually local player
-                    if (raycastHit2D.collider.TryGetComponent<Limb>(out var l) && Util.IsBodyLocal(l.body)) {
-                    } else if (raycastHit2D.collider.TryGetComponent<Body>(out var b) && Util.IsBodyLocal(b)) {
-                    } else {
-                        return; // if not a local body , return right now 
-                    }
+[HarmonyPatch(typeof(StalactiteDropper), "OnCollisionEnter2D")]
+static class StalactiteDropper_OnCollisionEnter2D_MultiplayerPatch {
+    static bool Prefix(StalactiteDropper __instance, out bool __state) {
+        __state = false;
+        if (!Net.IsRunning)
+            return true;
+        if (!StalactiteMultiplayer.HostReady || __instance.build == null)
+            return false;
+        __state = (__instance.behaviour == 1 || __instance.behaviour == 2) && __instance.build.GetHealth() >= 0.5f;
+        return true;
+    }
 
+    static void Postfix(StalactiteDropper __instance, bool __state) {
+        if (__state && __instance.build != null && __instance.build.GetHealth() < 0.5f)
+            ServerMain.Server_AnnounceSound(__instance.transform.position, "glass", ServerMain.AllClientIdsExceptHost);
+    }
+}
 
-                    var cd = __instance.GetOrAddComponent<ScavTraps.DamagingCrateCooldownThing>();
-                    if (!cd.stalagtite_dropped) {
-                        cd.stalagtite_dropped = true;
+internal static class StalactiteMultiplayer {
+    internal enum ReleaseState : byte { Unspecified, Attached, Released, ImpactSpent }
 
-                        Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_ITriggeredStalactiteDropperDropCounter, si.syncId,false);
-                    }
+    sealed class State {
+        internal bool CheckedSupport, Restored, SawAttached, Spent;
+    }
 
+    static readonly ConditionalWeakTable<StalactiteDropper, State> States = new();
+    static State StateFor(StalactiteDropper drop) => States.GetValue(drop, static _ => new State());
 
-                }
-            }
-            
+    internal static bool HostReady {
+        get {
+            var world = WorldGeneration.world;
+#if FULLGAME
+            if (WorldSnapshotTransfer.Applying)
+                return false;
+#endif
+            return Net.IsRunning && Net.IsServer && world != null && world.worldExists &&
+                !world.generatingWorld && world.worldBlocks != null;
         }
     }
 
+    internal static bool CanDrop(StalactiteDropper drop) =>
+        HostReady && drop != null && !drop.dropped && BindBuilding(drop) &&
+        drop.TryGetComponent<Rigidbody2D>(out _);
 
+    internal static bool CanCheckSeating(StalactiteDropper drop) {
+        if (!HostReady || drop == null || drop.dropped || !BindBuilding(drop))
+            return false;
+        var seat = drop.build.blockPlacedOn;
+        var world = WorldGeneration.world;
+        return seat != Vector2Int.zero && seat.x >= 0 && seat.y >= 0 && seat.x < world.width && seat.y < world.height;
+    }
 
-    [ServerReceiver((byte)NetmsgId.SERVER_ITriggeredStalactiteDropperDropCounter)]
-    static void ServerReceiver_ITriggeredStalactiteDropperDropCounter(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
+    static bool BindBuilding(StalactiteDropper drop) {
+        if (drop.build == null)
+            drop.build = drop.GetComponent<BuildingEntity>();
+        return drop.build != null;
+    }
 
-        reader.Get(out knetid stalagtite_syncid);
+    internal static void Tick(StalactiteDropper drop) {
+        if (!HostReady || drop == null || !drop.isActiveAndEnabled || drop.dropped)
+            return;
 
-        if (ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var plr, out var pb) && pb.alive &&
-            NetObjectRegistry.TryGetSyncInfo(stalagtite_syncid, out var si) && si.go.TryGetComponent<StalactiteDropper>(out var stlgt)
-        ) {
-            if (pb.transform.position.y < stlgt.transform.position.y && pb.transform.position.y + 50 > stlgt.transform.position.y) {
-                if (Mathf.Abs(pb.transform.position.x - stlgt.transform.position.x) < 5 ) {
+        var state = StateFor(drop);
+        if (!state.CheckedSupport) {
+            state.CheckedSupport = true;
+            drop.CheckSeating();
+            if (drop.dropped)
+                return;
+        }
 
-#if !RELEASE
-                    log.l($"SERVER, ITriggeredStalactiteDropperDropCounter actually works lol {DebugHelp.GetPlayerFullDebugString(clientId)}  si:{si} ");
+        // Use the host's living-player positions, including players outside its camera.
+        Vector2 origin = drop.transform.position;
+        Body closest = null;
+        float nearest = 50f;
+        foreach (var player in ScavPlayer.AllLivingPlayers) {
+            Body body = player?.body;
+            if (body == null || !body.alive)
+                continue;
+            Vector2 offset = origin - body.GetPosition();
+            if (offset.y > 0f && offset.y < nearest && Mathf.Abs(offset.x) < 5f) {
+                closest = body;
+                nearest = offset.y;
+            }
+        }
+
+        if (closest != null && closest.rb != null)
+            drop.lastVel = closest.rb.velocity.x;
+        if (!drop.counting) {
+            if (closest == null)
+                return;
+            drop.counting = true;
+            SimKeep.Arm(drop.gameObject);
+        }
+        drop.countTime = Mathf.Max(0f, drop.countTime - Time.deltaTime);
+        if (drop.countTime <= 0f)
+            drop.Drop();
+    }
+
+    internal static void DidDrop(StalactiteDropper drop) {
+        drop.counting = false;
+        drop.countTime = 0f;
+        SimKeep.Arm(drop.gameObject);
+        Publish(drop);
+#if TESTING
+        log.l($"[stalactite] host released position={(Vector2)drop.transform.position}");
+#endif
+    }
+
+    internal static bool ImpactSpent(StalactiteDropper drop) =>
+        States.TryGetValue(drop, out var state) && state.Spent;
+
+    internal static ReleaseState ReadRelease(StalactiteDropper drop) =>
+        !drop.dropped ? ReleaseState.Attached : ImpactSpent(drop) ? ReleaseState.ImpactSpent : ReleaseState.Released;
+
+    internal static void ApplyRemote(StalactiteDropper drop, Rigidbody2D rb, ReleaseState release) {
+        if (release is not (ReleaseState.Attached or ReleaseState.Released or ReleaseState.ImpactSpent))
+            return;
+        var state = StateFor(drop);
+        if (release == ReleaseState.Attached) {
+            if (!drop.dropped)
+                state.SawAttached = true;
+            return;
+        }
+        if (release == ReleaseState.ImpactSpent)
+            state.Spent = true;
+        if (drop.dropped)
+            return;
+
+        drop.dropped = true;
+        drop.counting = false;
+        drop.countTime = 0f;
+        ApplyDroppedProperties(drop, rb);
+        if (state.SawAttached)
+            Sound.Play("stalactitefall", drop.transform.position);
+    }
+
+    static void ApplyDroppedProperties(StalactiteDropper drop, Rigidbody2D rb) {
+        if (BindBuilding(drop)) {
+            // The client gets the body type from LES, including a host's parked static pose.
+            drop.build.ignoreBodyOptimize = Net.IsClient;
+            drop.build.description = Locale.GetBuilding("stalactitedscdropped");
+        }
+        if (rb != null) {
+            rb.mass = drop.dropMass;
+            rb.gravityScale = 1f;
+        }
+    }
+
+    internal static bool WasRestored(StalactiteDropper drop) =>
+        States.TryGetValue(drop, out var state) && state.Restored;
+
+#if FULLGAME
+    internal static void Restore(StalactiteDropper drop, bool? spent, bool final) {
+        var state = StateFor(drop);
+        state.Restored = true;
+        state.SawAttached = false;
+        // Legacy saves could not distinguish a moving rock that had already injured a player.
+        state.Spent = drop.dropped && spent != false;
+        if (drop.dropped) {
+            drop.counting = false;
+            drop.countTime = 0f;
+            ApplyDroppedProperties(drop, drop.GetComponent<Rigidbody2D>());
+        } else if (BindBuilding(drop)) {
+            drop.build.ignoreBodyOptimize = true;
+        }
+        if (final && Net.IsServer && (drop.counting ||
+            (drop.dropped && drop.TryGetComponent(out Rigidbody2D rb) && rb.velocity.sqrMagnitude > 1f)))
+            SimKeep.Arm(drop.gameObject);
+    }
 #endif
 
-                    stlgt.counting = true;
-                }
-            }
-
-        }
+    internal static bool TrySpendImpact(StalactiteDropper drop) {
+        if (!HostReady || !drop.dropped)
+            return false;
+        var state = StateFor(drop);
+        if (state.Spent)
+            return false;
+        state.Spent = true;
+        return true;
     }
 
-
-
+    internal static void Publish(StalactiteDropper drop) {
+        if (NetObjectRegistry.TryGetSyncInfo(drop.gameObject, out var info) && info != null && !info.IsDestroyed &&
+            info.go == drop.gameObject)
+            info.WriteObjectIntoPacket();
+    }
 }
 
 
@@ -1147,7 +1287,6 @@ public static class DamagingCrate_OnCollisionEnter2D_MultiplayerPatch {
 public class ScavTraps : CasualtiesTogetherSingleton {
 
     public class DamagingCrateCooldownThing : MonoBehaviour {
-        public bool stalagtite_dropped = false;
         public double last_hit = -10000000;
     }
 
@@ -1171,6 +1310,26 @@ public class ScavTraps : CasualtiesTogetherSingleton {
     public static bool DamagingCrate_OnCollisionEnter2D_StolenWithFirstCheck(object ddddddddd, Limb limb, Vector2 prevFrameSpeed) {
         var dmgcrate = ddddddddd as DamagingCrate;
 
+        if (Net.IsRunning && dmgcrate.TryGetComponent(out StalactiteDropper drop)) {
+            if (!drop.dropped || StalactiteMultiplayer.ImpactSpent(drop))
+                return true;
+
+            bool localHit = Util.IsBodyLocal(limb.body);
+            if (Net.IsServer) {
+                if (localHit || (limb.TryGetNetBody(out var target) && target.IsPlayer))
+                    CommitStalactiteImpact(dmgcrate, drop, limb, prevFrameSpeed.magnitude);
+            } else if (localHit && NetObjectRegistry.TryGetSyncInfo(dmgcrate.gameObject, out var info) &&
+                info != null && !info.IsDestroyed) {
+                // A guest contact can arrive first when the host's player replica is behind.
+                var cooldown = dmgcrate.GetOrAddComponent<DamagingCrateCooldownThing>();
+                double now = Time.realtimeSinceStartupAsDouble;
+                if (now - cooldown.last_hit >= 1.0) {
+                    cooldown.last_hit = now;
+                    SendCrateHit(info, limb, prevFrameSpeed.magnitude, stalactite: true);
+                }
+            }
+            return true;
+        }
 
         var islocal = Util.IsBodyLocal(limb.body);
         if (!islocal) {
@@ -1263,21 +1422,14 @@ public class ScavTraps : CasualtiesTogetherSingleton {
                         log.l($"CLIENT, sending DamagingCrate_OnCollisionEnter2D_hit {prevspeed} ");
 #endif
 
-                        var writer = Net.CreateWriter(NetmsgId.SERVER_DamagingCrate_OnCollisionEnter_D_hit);
-                        writer.Put(si.syncId);
-                        writer.Put(prevspeed);
-                        writer.Put(Util.GetLimbIndex(limb));
-                        Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
-                        // WRITER END;
+                        SendCrateHit(si, limb, prevspeed);
                     }
                 }
             } else if (limb.TryGetNetBody(out var pb)) {
-                ServerMain.Server_AnnounceSound(dmgcrate.transform.position, dmgcrate.stalactiteHitSound, ServerMain.GetListOfClientIdsExceptThisAndHost(pb.netId));
-            
-                // force drop the stalagtite if it wasnt dropped yet
-                if (dmgcrate.TryGetComponent<StalactiteDropper>(out var stalagtite) && dmgcrate.GetComponent<Rigidbody2D>().bodyType != RigidbodyType2D.Dynamic) {
-                    stalagtite.Drop();
-                }
+                IReadOnlyList<knetid> recipients = dmgcrate.TryGetComponent<StalactiteDropper>(out _)
+                    ? ServerMain.AllClientIdsExceptHost
+                    : ServerMain.GetListOfClientIdsExceptThisAndHost(pb.netId);
+                ServerMain.Server_AnnounceSound(dmgcrate.transform.position, dmgcrate.stalactiteHitSound, recipients);
             }
 
 
@@ -1293,22 +1445,57 @@ public class ScavTraps : CasualtiesTogetherSingleton {
     }
 
 
+    static void SendCrateHit(SyncInfo info, Limb limb, float speed, bool stalactite = false) {
+        var writer = Net.CreateWriter(NetmsgId.SERVER_DamagingCrate_OnCollisionEnter_D_hit);
+        writer.Put(info.syncId);
+        writer.Put(speed);
+        writer.Put(Util.GetLimbIndex(limb));
+        if (stalactite)
+            writer.Put(info.Version);
+        Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
+    }
+
+    static void CommitStalactiteImpact(DamagingCrate crate, StalactiteDropper drop, Limb limb, float speed) {
+        if (limb.body == null || !limb.body.alive || !speed.IsFinite() || speed <= 6f)
+            return;
+#if FULLGAME
+        if (JoinSpawnProtection.BlocksDamage(limb.body)) return;
+#endif
+        if (!StalactiteMultiplayer.TrySpendImpact(drop))
+            return;
+        DamagingCrate_OnCollisionEnter2D_TheDamagingPartStolen(crate, limb, speed);
+        if (limb.TryGetNetBody(out var hit))
+            TrapClaim.Publish(hit);
+        StalactiteMultiplayer.Publish(drop);
+#if TESTING
+        log.l($"[stalactite] host committed impact position={(Vector2)drop.transform.position} speed={speed:F1}");
+#endif
+    }
+
     [ServerReceiver((byte)NetmsgId.SERVER_DamagingCrate_OnCollisionEnter_D_hit)]
     static void ServerReceiver_ClientGotHitBy_DamagingCrate_OnCollisionEnter2D(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
 
         reader.Get(out knetid crate_syncid);
         reader.Get(out float prevspeed);
         reader.Get(out byte limbindex);
+        bool stalactiteReport = reader.TryGetByte(out byte version);
 
         if (MedicalSync.TryGetPlayerAndLimb(clientId, limbindex, out var pb, out var limb) && pb.alive && Util.IsFinite(prevspeed) && prevspeed > 4f &&
-            NetObjectRegistry.TryGetSyncInfo(crate_syncid, out var si) && si.go.TryGetComponent(out DamagingCrate dmgcrate)
+            NetObjectRegistry.TryGetSyncInfo(crate_syncid, out var si) && si != null && !si.IsDestroyed &&
+            si.go != null && si.go.TryGetComponent(out DamagingCrate dmgcrate)
         ) {
 #if TESTING
             log.devevent($"Server recieved: DamagingCrate hit: {si} -> {DebugHelp.GetPlayerFullDebugString(clientId)} force:{Mathf.Round(prevspeed)}", dmgcrate.transform.position);
 #endif
 
             if (KM.DistanceCheck(dmgcrate.transform.position, limb.GetPosition(), 32)) {
-                if (!ScavTraps.HostCrateReady(crate_syncid, clientId))
+                if (dmgcrate.TryGetComponent(out StalactiteDropper drop)) {
+                    // A delayed contact must never spend a replacement that reused this ID.
+                    if (stalactiteReport && si.Version == version)
+                        CommitStalactiteImpact(dmgcrate, drop, limb, prevspeed);
+                    return;
+                }
+                if (stalactiteReport || !ScavTraps.HostCrateReady(crate_syncid, clientId))
                     return;
                 DamagingCrate_OnCollisionEnter2D_TheDamagingPartStolen(dmgcrate, limb, Mathf.Abs(prevspeed));
                 if (limb.TryGetNetBody(out var hitNb))

@@ -148,6 +148,8 @@ public static bool WorldInSimRange(Vector2 pos) {
 if (SimKeep.Covers(pos)) {
 return true;
 }
+if (DedicatedServer.Active && Net.IsDedicatedServer)
+return PositionIsInSimulatedChunk(pos);
 
 bool stamped = false;
 if (!KrokV5Optimization.FixSimRange.Range(pos, ref stamped)) {
@@ -212,7 +214,7 @@ CHUNKS_VISIBLE_TO_PLAYERS[x, y] = true;
 }
 
 static void _UpdatePlayerVisibleChunks() {
-if (!KrokV5Optimization.FixSimRange.Rebuild()) {
+if (!DedicatedServer.Active && !KrokV5Optimization.FixSimRange.Rebuild()) {
 return;
 }
 
@@ -225,12 +227,14 @@ CHUNKS_VISIBLE_TO_PLAYERS[x, y] = false;
 if (!LocalWorldIsGenerated) {
 return;
 }
+if (!DedicatedServer.Active && WorldGeneration.world.mainCam != null)
 _PlayerVisibleChunksAroundPos(WorldGeneration.world.mainCam.transform.position);
 if (!Net.IsRunning || Net.IsClient) {
 return;
 }
 
 foreach (KeyValuePair<Body, ScavPlayer> bp in ScavPlayer.BodyToPlayerDict) {
+if (bp.Key == null || bp.Value == null) continue;
 _PlayerVisibleChunksAroundPos(bp.Value.pos);
 }
 }

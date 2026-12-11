@@ -29,8 +29,14 @@ public static class GamemodeManager {
         return gamemode;
     }
     public static void DeleteGamemode() {
-        if (HasGamemode()) 
-            GameObject.Destroy(gamemode.gameObject);    
+        if (!HasGamemode())
+            return;
+        var previous = gamemode;
+        gamemode = null;
+        if (previous is BattleRoyale battle)
+            battle.RestoreLobbyRules();
+        previous.enabled = false;
+        GameObject.Destroy(previous.gameObject);
     }
 
     public static Type[] GetAllAvailableGamemodes() {
@@ -76,6 +82,26 @@ public abstract class GamemodeBase : MonoBehaviour {
 
 
 public class BattleRoyale : GamemodeBase {
+    MultiplayerGameRules? lobbyRules;
+    bool radlineWasEnabled;
+
+    internal void RestoreLobbyRules() {
+        if (lobbyRules is not { } prior)
+            return;
+        lobbyRules = null;
+        ref var rules = ref Multiplayer.rules;
+        rules.AutoContinue = prior.AutoContinue;
+        rules.SelfharmWitnessMoodDebuff = prior.SelfharmWitnessMoodDebuff;
+        rules.PVPMoodDebuff = prior.PVPMoodDebuff;
+        rules.LayerFinishPlrPercent = prior.LayerFinishPlrPercent;
+        rules.LateJoinAllowed = prior.LateJoinAllowed;
+        rules.LateJoinSpectate = prior.LateJoinSpectate;
+        rules.SavePlayerInventory = prior.SavePlayerInventory;
+        rules.PVP = prior.PVP;
+        rules.ScatterPunishDistance = prior.ScatterPunishDistance;
+        rules.ShowPlayerDirections = prior.ShowPlayerDirections;
+        WorldMP.SetRadlinePlayerPrefs(radlineWasEnabled);
+    }
 
     public static WorldGeneration world => WorldGeneration.world;
     public static uint width => world.width;
@@ -100,6 +126,8 @@ public class BattleRoyale : GamemodeBase {
     }
 
     void Awake() {
+        lobbyRules = Multiplayer.rules;
+        radlineWasEnabled = PlayerPrefs.GetInt("radlinedisable") == 0;
         SetMainMenuRules();
         //Multiplayer.rules.DServerMinPlrsToStart = (ushort)Mathf.Max(Multiplayer.rules.DServerMinPlrsToStart,6);
         Multiplayer.rules.AutoContinue = true;
@@ -130,6 +158,7 @@ public class BattleRoyale : GamemodeBase {
     }
 
     void OnDestroy() {
+        RestoreLobbyRules();
         WorldMP.OnWorldgenFinish -= OnWorldgenFinish;
         NetBody.OnPlayerDeath -= OnPlayerDeath;
         ScavPlayer.OnPlayerJoined -= OnPlayerJoined;

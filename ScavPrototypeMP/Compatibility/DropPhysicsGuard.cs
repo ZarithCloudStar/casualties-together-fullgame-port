@@ -10,88 +10,75 @@ namespace Together;
 // tries to replicate it. A free item must get its own colliders back; other
 // loose items in the same pile are not solid geometry.
 internal static class DropPhysicsGuard {
-    static Body nappingBody;
-
-    // TakeANap drops the slots before vanilla sets Body.sleeping.
-    [HarmonyPatch(typeof(Body), nameof(Body.TakeANap))]
-    internal static class Body_TakeANap_DropGuardPatch {
-        static void Prefix(Body __instance, out Body __state) {
-            __state = nappingBody;
-            if (Net.IsRunning && Net.IsServer)
-                nappingBody = __instance;
-        }
-
-        static void Finalizer(Body __state) => nappingBody = __state;
-    }
-
-    [HarmonyPatch(typeof(Body), "DropItem", new[] { typeof(int) })]
-    internal static class Body_DropItem_GuardPatch {
-        static void Prefix(Body __instance, int slot, out Item __state) {
-            __state = null;
-            if (!Net.IsRunning || __instance == null) return;
-            try { __state = __instance.GetItem(slot); } catch { __state = null; }
-        }
-        static void Postfix(Item __state) => Guard(__state, "DropItem(int)");
-    }
-
+    // Vanilla DropItem(int) delegates to this overload.
     [HarmonyPatch(typeof(Body), "DropItem", new[] { typeof(Item) })]
     internal static class Body_DropItemObject_GuardPatch {
-        static void Prefix(Body __instance, Item item, out bool __state) {
-            __state = Net.IsRunning && Net.IsServer && __instance.alive && item != null &&
-                (nappingBody == __instance || __instance.sleeping || !__instance.conscious) &&
-                __instance.HoldingItem(item);
-        }
+        static void Prefix(Body __instance, Item item, out bool __state) =>
+            __state = Net.IsRunning && item != null && __instance.HoldingItem(item);
 
         [HarmonyPriority(Priority.Last)]
         static void Postfix(Item item, bool __state) {
-            Guard(item, "DropItem(Item)");
-            if (__state) RepairAutomaticDrop(item);
+            if (__state) Released(item, "Body.DropItem");
         }
     }
 
     [HarmonyPatch(typeof(Body), "DropWearable", new[] { typeof(Item) })]
     internal static class Body_DropWearable_GuardPatch {
-        static void Postfix(Item item) => Guard(item, "DropWearable");
+        static void Prefix(Item item, out bool __state) =>
+            __state = Net.IsRunning && item != null && item.transform.parent != null;
+
+        [HarmonyPriority(Priority.Last)]
+        static void Postfix(Item item, bool __state) {
+            if (__state) Released(item, "Body.DropWearable");
+        }
     }
 
     // Bag/container unload does not go through Body.DropItem. It leaked the
     // exact same disabled-collider state until this was hooked here.
     [HarmonyPatch(typeof(Container), nameof(Container.UnloadItem))]
     internal static class Container_UnloadItem_GuardPatch {
-        static void Postfix(Item item) => Guard(item, "Container.UnloadItem", true);
+        static void Prefix(Container __instance, Item item, out bool __state) =>
+            __state = Net.IsRunning && item != null && item.transform.parent == __instance.transform;
+
+        [HarmonyPriority(Priority.Last)]
+        static void Postfix(Item item, bool __state) {
+            if (__state) Released(item, "Container.UnloadItem", true);
+        }
     }
 
     // ContainerBroke and RecipeItem.UseItem both end up in UnloadAllItems.
     [HarmonyPatch(typeof(Container), nameof(Container.UnloadAllItems))]
     internal static class Container_UnloadAllItems_GuardPatch {
         static void Prefix(Container __instance, out List<Item> __state) {
+            __state = null;
+            if (!Net.IsRunning || __instance == null) return;
             __state = new List<Item>();
-            if (__instance == null) return;
             foreach (Transform child in __instance.transform) {
                 Item item = child.GetComponent<Item>();
                 if (item != null) __state.Add(item);
             }
         }
-        static void Postfix(List<Item> __state) {
+        [HarmonyPriority(Priority.Last)]
+        static void Postfix(Container __instance, List<Item> __state) {
             if (__state == null) return;
             for (int i = 0; i < __state.Count; i++) {
                 Item item = __state[i];
+                if (item == null) continue;
+                // Vanilla detaches while enumerating the live child list, which can skip the next child.
+                if (item.transform.parent == __instance.transform) {
+                    __instance.UnloadItem(item);
+                    continue;
+                }
                 // UnloadAllItems does not call HeldSeat.Release. Without this the
                 // HeldQuiet component remains and its later OnDestroy restores the
                 // colliders to the saved off state.
                 HeldSeat.Release(item);
-                Guard(item, "Container.UnloadAllItems", true);
+                Released(item, "Container.UnloadAllItems", true);
             }
         }
     }
 
-    static bool IsFree(Item item) {
-        try {
-            if (item == null || item.transform == null || item.transform.parent != null) return false;
-            if (item.TryGetParentContainer(out var container) && container != null) return false;
-            return true;
-        } catch { return false; }
-    }
+    static bool IsFree(Item item) => item != null && item.transform.parent == null;
 
     static bool OverlappingSolid(Item item) {
         try {
@@ -122,7 +109,7 @@ internal static class DropPhysicsGuard {
     static bool IsTerrain(Collider2D hit, Rigidbody2D rb) =>
         hit != null && hit.attachedRigidbody != rb && hit.GetComponentInParent<Item>() == null;
 
-    static void RepairAutomaticDrop(Item item) {
+    static void RepairEmbeddedDrop(Item item, string reason) {
         if (!IsFree(item)) return;
         try {
             int ground = LayerMask.NameToLayer("Ground");
@@ -139,7 +126,7 @@ internal static class DropPhysicsGuard {
                     enabled = true;
                 }
                 if (!enabled) return;
-                Plugin.Logger?.LogInfo($"[drop] restored ground collision id={item.id}");
+                Plugin.Logger?.LogInfo($"[drop] restored ground collision id={item.id} reason={reason}");
             }
 
             Physics2D.SyncTransforms();
@@ -184,18 +171,34 @@ internal static class DropPhysicsGuard {
                 rb.position = position;
                 if (rb.velocity.y < 0f) rb.velocity = new Vector2(rb.velocity.x, 0f);
                 Physics2D.SyncTransforms();
-                Plugin.Logger?.LogInfo($"[drop] cleared embedded automatic drop id={item.id} lift={offset.y:F3}");
+                Plugin.Logger?.LogInfo($"[drop] cleared embedded drop id={item.id} reason={reason} lift={offset.y:F3}");
                 return;
             }
-            Plugin.Logger?.LogInfo($"[drop] embedded automatic drop id={item.id} has no clear spot nearby");
+            Plugin.Logger?.LogInfo($"[drop] embedded drop id={item.id} reason={reason} at={rb.position} has no clear spot nearby");
         } catch (Exception ex) {
-            Plugin.Logger?.LogWarning("[drop] automatic drop repair failed: " + ex.Message);
+            Plugin.Logger?.LogWarning("[drop] embedded drop repair failed: " + ex.Message);
         } finally {
             Array.Clear(groundHits, 0, groundHits.Length);
         }
     }
 
-    internal static void Guard(Item item, string reason, bool force = false) {
+    internal static void Released(Item item, string reason, bool force = false) {
+        if (!Net.IsRunning || !IsFree(item)) return;
+        RestoreColliders(item, reason, force);
+        var world = WorldGeneration.world;
+        if (!Net.IsServer || world == null || !world.worldExists || world.worldBlocks == null || world.generatingWorld ||
+            world.instantiatingWorld || item.rb == null || !item.rb.simulated ||
+            item.rb.bodyType != RigidbodyType2D.Dynamic || !item.gameObject.activeInHierarchy ||
+            (item.id == "craftingbottle" && item.TryGetComponent<WaterContainerItem>(out var bottle) && bottle.CurrentTotal <= 0f))
+            return;
+
+        var watch = item.GetComponent<LooseDropWatch>();
+        if (watch == null || !watch.enabled)
+            watch = item.gameObject.AddComponent<LooseDropWatch>();
+        watch.Arm(item, world, reason);
+    }
+
+    static void RestoreColliders(Item item, string reason, bool force) {
         if (!Net.IsRunning || item == null) return;
         try {
             if (!IsFree(item)) return;
@@ -211,6 +214,88 @@ internal static class DropPhysicsGuard {
                 Plugin.Logger.LogInfo($"[drop] re-enabled collider id={item.id} reason={reason}");
         } catch (Exception ex) {
             Plugin.Logger?.LogWarning("[drop] collider guard failed: " + ex.Message);
+        }
+    }
+
+    // Watch only newly freed server items, while they can still be falling from the release.
+    // Keep a position on the playable side of the boundary and leave ordinary despawn alone.
+    sealed class LooseDropWatch : MonoBehaviour {
+        const float EdgeMargin = 0.75f;
+        Item item;
+        WorldGeneration world;
+        Rigidbody2D rb;
+        CollisionDetectionMode2D previousMode;
+        string reason;
+        Vector2? safePosition;
+        float expires;
+        bool firstStep;
+
+        internal void Arm(Item dropped, WorldGeneration map, string source) {
+            item = dropped;
+            world = map;
+            if (rb == null) {
+                rb = item.rb;
+                previousMode = rb.collisionDetectionMode;
+                rb.collisionDetectionMode = CollisionDetectionMode2D.Continuous;
+            }
+            reason = source;
+            expires = Time.unscaledTime + 15f;
+            firstStep = true;
+            safePosition = null;
+            RememberAirPosition(rb.position);
+        }
+
+        void FixedUpdate() {
+            if (!Net.IsRunning || !Net.IsServer || world == null || WorldGeneration.world != world ||
+                !world.worldExists || world.worldBlocks == null || world.generatingWorld || world.instantiatingWorld || rb == null ||
+                !IsFree(item) || rb.bodyType != RigidbodyType2D.Dynamic || Time.unscaledTime >= expires) {
+                enabled = false;
+                return;
+            }
+
+            Vector2 position = rb.position;
+            Vector2 min = world.BlockToWorldPos(Vector2Int.zero) - Vector2.one * 0.5f;
+            float maxX = min.x + world.width;
+            if (position.y < min.y - EdgeMargin || position.x < min.x - EdgeMargin || position.x > maxX + EdgeMargin) {
+                if (safePosition is Vector2 safe && IsAir(safe)) {
+                    rb.transform.position = new Vector3(safe.x, safe.y, rb.transform.position.z);
+                    rb.position = safe;
+                    rb.velocity = Vector2.zero;
+                    rb.angularVelocity = 0f;
+                    RepairEmbeddedDrop(item, reason);
+                    Plugin.Logger?.LogWarning($"[drop] recovered out-of-world item id={item.id} reason={reason} from={position} to={rb.position}");
+                } else {
+                    Plugin.Logger?.LogWarning($"[drop] out-of-world item has no safe release position id={item.id} reason={reason} at={position}");
+                }
+                enabled = false;
+                return;
+            }
+
+            // Transfers briefly detach and reparent within one call. Only repair items left in the world.
+            if (firstStep && rb.simulated) {
+                firstStep = false;
+                RepairEmbeddedDrop(item, reason);
+                position = rb.position;
+            }
+
+            if (position.y >= min.y + EdgeMargin && position.x >= min.x + EdgeMargin && position.x <= maxX - EdgeMargin)
+                RememberAirPosition(position);
+        }
+
+        bool IsAir(Vector2 position) {
+            Vector2Int cell = world.WorldToBlockPos(position);
+            return cell.x >= 0 && cell.x < world.width && cell.y >= 0 && cell.y < world.height &&
+                world.GetBlock(cell) == 0;
+        }
+
+        void RememberAirPosition(Vector2 position) {
+            if (IsAir(position)) safePosition = position;
+        }
+
+        void OnDisable() {
+            if (rb != null && rb.collisionDetectionMode == CollisionDetectionMode2D.Continuous)
+                rb.collisionDetectionMode = previousMode;
+            Destroy(this);
         }
     }
 }

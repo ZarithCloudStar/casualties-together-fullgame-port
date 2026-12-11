@@ -463,6 +463,8 @@ public static bool _reset_gui_textures_next_frame = false;
 public static bool dev348432843289723498723497824398 = true;
 public static bool dev34843gfddgfgdfdfgfdgfdg4398 = false;
 void OnGUI() {
+if (SkinCatalogBrowser.IsOpen && (Event.current.isMouse || Event.current.type == EventType.ScrollWheel))
+Event.current.Use();
 if (ReturnToSingleplayerUI.IsOpen) {
 _GUI_CaptureOGUITextures();
 _GUI_DoTexturesForMPUserInterface();
@@ -1521,7 +1523,7 @@ Spectator.SetCameraFollow(null);
 
 
 
-if (locbody.sleeping && locbody.alive && !Multiplayer.rules.DisableSleep) {
+if (locbody.sleeping && locbody.alive && TrustPermissions.SleepAllowed(locbody)) {
 if (!Util.IsInPauseMenuOrMainMenu() && !ServerMain.CheckIfEveryoneIsSleeping()) {
 
 float wdthpanel3 = wdth2 + 20 * uisc;
@@ -1742,6 +1744,11 @@ else { curspectatefolowingname = "NOBODY"; curspectatefolowing = 0; }
 
 
 
+internal static void InspectWoundsFromInteractionMenu() {
+ClientMain._PLRINT_Wounds(interaction_menu_target_body);
+StopPlayerInteractionMenu();
+}
+
 public static bool DoPlayerInteractionMenuButton(in Rect rect, bool enabled, in string text, ref bool focused, bool continue_drag_item = false, bool accept_drag_item = false) {
 
 GUIStyle style = FixGuiStyle.Copy(GUI.skin.button, 6);
@@ -1786,6 +1793,9 @@ static void _GUI_PlayerInteractionGui() {
 if (Net.IsDedicatedServer) { // this is ui shit
 return;
 }
+#if FULLGAME
+if (PlayerRadial.IsOpen) return;
+#endif
 
 float uisc = UIBullshit.uiScale;
 
@@ -1839,13 +1849,7 @@ return new Rect(pos.x + buttonxsize * (-4 * 0.5f + curbuttonx), pos.y + (buttony
 }
 
 if (DoPlayerInteractionMenuButton(GetNextRect(), true, Lang.Get("plrint_woundview"), ref focused, true)) {
-
-if (Util.QuickRaycastInteractionCheck(me.body.transform.position, interaction_menu_target_body.body.transform.position, true)) {
-PlayerCamera_ToggleWoundView_MultiplayerPatch.OpenSpecificBody(interaction_menu_target_body.body);
-} else {
-PlayerCamera.main.DoAlert(Lang.Get("interact_obstructed"));
-}
-StopPlayerInteractionMenu();
+InspectWoundsFromInteractionMenu();
 return;
 }
 if (focused) {
@@ -1895,7 +1899,7 @@ curbuttonx += 1;
 } else {
 // if have draggedItem and its whitelisted in items that can be used on other players (this excludes tools, allows autopump, also disallow overfeeding, maybe also do a check if the other player is too sad))
 
-bool can_feed = dragitem != null && (dragitem.Stats.usable || dragitem.Stats.wearable) && ClientMain.ItemCanBeUsedOnThisBody(dragitem, interaction_menu_target_body.body) && interaction_menu_target_body.body.alive;
+bool can_feed = ClientMain.CanOfferItem(interaction_menu_target_body, dragitem);
 if (DoPlayerInteractionMenuButton(
 GetNextRect()
 , can_feed
@@ -1912,24 +1916,7 @@ GetNextRect()
 , true
 )) {
 
-Body targetbody = interaction_menu_target_body.body;
-if (!MedicalSync.IsRefusingHelp(targetbody) || dragitem.Stats.ignoreDepression) {
-if (ItemSync.TryGetSyncInfo(dragitem, out SyncInfo si)) {
-si.SetIgnoreTimeForRoundTrip();
-
-Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_RequestUseItem, si.syncId, interaction_menu_target_body.netId, true);
-}
-if (Multiplayer.rules.ConsentForFeeding && targetbody.conscious) {
-PlayerCamera.main.DoAlert(String.Format(Lang.Get("plrint_feeditem_offered"), interaction_menu_target_body.bodyName, PlayerCamera.ItemHoverDescription(dragitem).Item1));
-} else {
-if (Net.IsClient) {
-ItemSync.BetterUseItem(targetbody, dragitem);
-}
-}
-} else {
-PlayerCamera.main.DoAlert(Lang.Get("deny_refuse"));
-}
-
+if (!ClientMain._PLRINT_Feed(interaction_menu_target_body, dragitem)) return;
 PlayerCamera.main.dragItem = null;
 
 StopPlayerInteractionMenu();
@@ -2043,6 +2030,19 @@ curbuttonx += 1;
 }
 
 GUI.enabled = true;
+
+#if FULLGAME
+if (dragitem == null && Together.UI.P6.PlayerProfilePanel.IsAvailable(interaction_menu_target_body.plr)) {
+float profileWidth = buttonxsize * 1.5f;
+var profileRect = new Rect(pos.x - profileWidth * 0.5f, pos.y + buttonysize, profileWidth, buttonysize);
+if (DoPlayerInteractionMenuButton(profileRect, true, Together.UI.P6.PlayerProfilePanel.Label, ref focused) &&
+    Together.UI.P6.PlayerProfilePanel.OpenFromLegacy(interaction_menu_target_body)) {
+    GUI.skin.button.fontSize = ogfontsize;
+    GUI.skin.label.fontSize = ogfontsize;
+    return;
+}
+}
+#endif
 
 // players name
 
@@ -2521,15 +2521,21 @@ return;
 PlayerCamera.main.PlayUISound(PlayerCamera.UISoundType.Click);
 
 interaction_menu_target_body = target;
+#if FULLGAME
+PlayerRadial.Open();
+#endif
 }
 }
 public static void StopPlayerInteractionMenu() {
 interaction_menu_target_pos = Vector2.zero;
 if (interaction_menu_target_body != null) {
 interaction_menu_target_body = null;
-PlayerCamera.main.PlayUISound(PlayerCamera.UISoundType.Close);
+PlayerCamera.main?.PlayUISound(PlayerCamera.UISoundType.Close);
 }
 interaction_menu_focused = false;
+#if FULLGAME
+PlayerRadial.Close();
+#endif
 }
 
 

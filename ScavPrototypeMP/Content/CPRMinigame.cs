@@ -374,6 +374,8 @@ public class CPRHandler : MonoBehaviour {
             ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var plr, out var pb) && NetBody.TryGetNetBodyFromId(pacient_netid, out var pacient_nb) 
             
         ) {
+            if (!TrustPermissions.Permit(plr, pacient_nb.plr, TrustAction.Treatment, alert: false))
+                return;
             if (!(holdtime.IsFinite() && lastclicktime.IsFinite() && holdtime > 0 && lastclicktime > 0)) {
                 //SUS
                 return;
@@ -825,6 +827,8 @@ public static class AEDMinigame_Update_MultiplayerPatch {
             if (netlimb.TryGetNetBodyAndLimbSafe(out var pacient, out var target_limb) && NetObjectRegistry.TryGetSyncInfo(aed_syncid, out var aed_si) ) {
 
                 if (aed_si.IsAED() && aed_si.item == plr.minigame_currentItem && ItemSync.CheckIfBodyReachThisItem(aed_si,pb.body)) {
+                    if (!TrustPermissions.Permit(plr, pacient.plr, TrustAction.Treatment))
+                        return;
 
                     if (!aed_si.item.battery.hasCharge) {
                         log.serverdeny($"AED CHARGE for {plr} -> {aed_si}: ran out of battery");
@@ -840,7 +844,9 @@ public static class AEDMinigame_Update_MultiplayerPatch {
                         aed_si.item.battery.DrainCharge(0.02f); // state  1
 
                         Util.DelayCallLambda(3.5f, () => {
-                            if (aed_si.item == plr.minigame_currentItem) {
+                            if (plr != null && pacient != null && target_limb != null &&
+                                aed_si.item != null && aed_si.item == plr.minigame_currentItem &&
+                                TrustPermissions.Permit(plr, pacient.plr, TrustAction.Treatment)) {
                                 if (log.verbose) log.l($"{plr} fired an AED {aed_si}");
                                 Item_Defibrillate_MultiplayerPatch.force = true;
                                 aed_si.item.Defibrillate(new Item.DefibInfo {
@@ -933,6 +939,8 @@ public static class Item_Defibrillate_MultiplayerPatch {
         }
 
         if (MinigameBase.main?.currentItem == __instance && MinigameBase.main.currentMinigame != null) {// check if its run locally
+            if (!TrustPermissions.Permit(ScavPlayer.LocalPlayer?.body, info.limb?.body, TrustAction.Treatment))
+                return false;
             if (MinigameBase.main.currentMinigame is ManualDefibMinigame md_mg) { // check if its manual defib
                 if (NetObjectRegistry.TryGetSyncInfo(MinigameBase.main.currentItem, out var curitemsi)) {
 
@@ -1009,6 +1017,8 @@ public static class Item_Defibrillate_MultiplayerPatch {
 
             if (netlimb.TryGetNetBodyAndLimbSafe(out var pacient, out var target_limb) && NetObjectRegistry.TryGetSyncInfo(md_syncid, out var manualdefib_si)) {
                 if (manualdefib_si.IsManualDefibrillator() && manualdefib_si.item == plr.minigame_currentItem && ItemSync.CheckIfBodyReachThisItem(manualdefib_si, pb.body)) {
+                    if (!TrustPermissions.Permit(plr, pacient.plr, TrustAction.Treatment))
+                        return;
 
                     if (!manualdefib_si.item.battery.hasCharge) {
                         log.serverdeny($"MANUALDEFIB CHARGE for {plr} -> {manualdefib_si}: ran out of battery");

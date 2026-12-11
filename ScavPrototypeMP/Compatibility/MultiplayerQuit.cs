@@ -14,10 +14,14 @@ internal static class MultiplayerQuit {
     static bool transportStopped;
 
     internal static bool Request() {
+        if (DedicatedServer.Active) {
+            DedicatedServer.RequestShutdown();
+            return false;
+        }
         // The host-transfer dialog and the receive-slot selector are modal. The
         // native save/exit controls live behind them, so a single click can
         // otherwise reach PreRunScript.Quit and close the game mid-transfer.
-        if (HostTransferUI.IsModalOpen || ReturnToSingleplayerUI.IsOpen || LobbyHostTransfer.Busy
+        if (HostTransferUI.IsModalOpen || HostTransferUI.QuitProtected || ReturnToSingleplayerUI.IsOpen || LobbyHostTransfer.Busy
 #if FULLGAME
             || SaveSlotMenu.IsTransferOpen
 #endif

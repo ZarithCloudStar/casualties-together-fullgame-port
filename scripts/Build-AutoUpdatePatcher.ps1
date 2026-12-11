@@ -4,10 +4,13 @@ $repo = Split-Path $PSScriptRoot -Parent
 Add-Type -Path "$PSHOME\Microsoft.CodeAnalysis.dll"
 Add-Type -Path "$PSHOME\Microsoft.CodeAnalysis.CSharp.dll"
 
-$source = Join-Path $repo 'ScavPrototypeMP-AutoUpdaterPatcher\TogetherAutoUpdaterPatcher.cs'
+$sourceDirectory = Join-Path $repo 'ScavPrototypeMP-AutoUpdaterPatcher'
 $output = Join-Path $repo "build\autoupdate-patcher-$Configuration"
 New-Item -ItemType Directory -Force $output | Out-Null
 $game = 'F:\cu-port\CU_Fullgame'
+if (!(Test-Path -LiteralPath (Join-Path $game 'CasualtiesUnknown_Data\Managed\mscorlib.dll'))) {
+    $game = 'F:\cu-port\CU_102_C'
+}
 $managed = Join-Path $game 'CasualtiesUnknown_Data\Managed'
 $core = Join-Path $game 'BepInEx\core'
 
@@ -25,12 +28,13 @@ foreach ($path in @(
 $options = [Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions]::new(
     [Microsoft.CodeAnalysis.OutputKind]::DynamicallyLinkedLibrary
 ).WithOptimizationLevel([Microsoft.CodeAnalysis.OptimizationLevel]::Release)
-$tree = [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText(
-    [IO.File]::ReadAllText($source),
-    [Microsoft.CodeAnalysis.CSharp.CSharpParseOptions]::Default.WithLanguageVersion([Microsoft.CodeAnalysis.CSharp.LanguageVersion]::Latest)
-)
+$parseOptions = [Microsoft.CodeAnalysis.CSharp.CSharpParseOptions]::Default.WithLanguageVersion([Microsoft.CodeAnalysis.CSharp.LanguageVersion]::Latest)
 $trees = [Collections.Generic.List[Microsoft.CodeAnalysis.SyntaxTree]]::new()
-$trees.Add($tree)
+foreach ($file in @('TogetherAutoUpdaterPatcher.cs', 'StagedPackageApplier.cs')) {
+    $source = Join-Path $sourceDirectory $file
+    $trees.Add([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText(
+        [IO.File]::ReadAllText($source), $parseOptions, $source))
+}
 $compilation = [Microsoft.CodeAnalysis.CSharp.CSharpCompilation]::Create('TogetherAutoUpdaterPatcher', $trees, $refs, $options)
 $dll = Join-Path $output 'TogetherAutoUpdaterPatcher.dll'
 $stream = [IO.File]::Create($dll)

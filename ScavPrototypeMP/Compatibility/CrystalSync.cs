@@ -28,9 +28,14 @@ internal sealed class CrystalSync : MonoBehaviour {
     float nextState, nextRequest, nextContact;
     uint revision, receivedRevision;
     bool received;
-    readonly Dictionary<knetid, float> sentTo = new();
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<LiteEntitySystem.NetPlayer, RecipientClock> sentTo = new();
+    sealed class RecipientClock { internal float next; }
     static readonly Dictionary<knetid, List<CrystalSync>> PendingState = new();
     static readonly Dictionary<knetid, float> NextFlush = new();
+    internal static void ForgetPendingState(knetid client) {
+        PendingState.Remove(client);
+        NextFlush.Remove(client);
+    }
     const int BatchMax = 6;
     const int BatchBytes = 1200;
     static float nextWarning;
@@ -376,8 +381,11 @@ internal sealed class CrystalSync : MonoBehaviour {
         if (!KM.DistanceCheck(sync.transform.position, at, 160f)) return;
         // Registration/streaming creates the replica before the first state
         // packet. Answer that first request immediately; rate-limit repeats.
-        if (sync.sentTo.TryGetValue(client, out float last) && Time.unscaledTime < last + 0.25f) return;
-        sync.sentTo[client] = Time.unscaledTime;
+        if (client.id > byte.MaxValue || Net.ServerEntityManager?.GetPlayer((byte)client.id) is not { } session)
+            return;
+        var clock = sync.sentTo.GetValue(session, _ => new RecipientClock());
+        if (Time.unscaledTime < clock.next) return;
+        clock.next = Time.unscaledTime + .25f;
         QueueState(client, sync);
     }
     [ClientReceiver((byte)NetmsgId.CLIENT_CrystalState)]

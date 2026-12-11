@@ -27,7 +27,7 @@ public class JsonConfigThingy {
     // Constructor 
     // ------------------------ 
     public JsonConfigThingy(string fileName) {
-        filePath = Path.Combine(Application.persistentDataPath, fileName);
+        filePath = Path.Combine(DedicatedServer.Active ? DedicatedServer.Root : Application.persistentDataPath, fileName);
         Load();
     }
 
@@ -202,7 +202,7 @@ public class JsonPresetsSaver<T> {
     // Constructor 
     // ------------------------ 
     public JsonPresetsSaver(string filename) {
-        filePath = Path.Combine(Application.persistentDataPath, filename);
+        filePath = Path.Combine(DedicatedServer.Active ? DedicatedServer.Root : Application.persistentDataPath, filename);
         Load();
     }
 

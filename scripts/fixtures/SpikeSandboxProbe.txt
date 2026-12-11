@@ -1,0 +1,187 @@
+    static SpikeStabberScript ProbeSpike(Vector2 pos) {
+        var go = UnityEngine.Object.Instantiate(Resources.Load<GameObject>("spikestabber"), pos, Quaternion.identity);
+        var b = go.GetComponent<BuildingEntity>();
+        b.requireGround = false;
+        return go.GetComponent<SpikeStabberScript>();
+    }
+    static void ProbeLog(string phase, SyncInfo si, SpikeStabberScript spike) {
+        var anim = spike.GetComponent<Animator>();
+        var b = spike.GetComponent<BuildingEntity>();
+        var clips = string.Join(",", anim.GetCurrentAnimatorClipInfo(0).Select(c => c.clip.name));
+        var at = anim.GetCurrentAnimatorStateInfo(0);
+        var sprite = spike.spikeRenderer.sprite;
+        var duplicates = UnityEngine.Object.FindObjectsOfType<SpikeStabberScript>(true)
+            .Count(s => Vector2.Distance(s.transform.position, spike.transform.position) < 0.4f);
+        log.l($"[spike-probe] {phase} id={si.syncId} v={si.Version} data={si.specialdata1.Value} attackStamp={si.specialdata2.Value} active={spike.activated} " +
+            $"go={spike.GetInstanceID()} pos={spike.transform.position} hp={b.GetHealth()} near={duplicates} spikeLocal={spike.spikeRenderer.transform.localPosition} meshActive={spike.gameObject.activeInHierarchy} " +
+            $"init={anim.isInitialized} mode={anim.cullingMode} keep={anim.keepAnimatorStateOnDisable} speed={anim.speed} " +
+            $"clip={clips} stab={at.IsName("SpikeStab")} time={at.normalizedTime:F2} sprite={sprite?.name} descUsed={b.description == Locale.GetBuilding("spikestabberdscused")}");
+    }
+    static IEnumerator SpikeProbeServer() {
+        yield return new WaitForSecondsRealtime(4f);
+        var guest = Guest();
+        var pos = new Vector2(56, -109.5f);
+        var away = pos + Vector2.left * 170;
+        Check(Util.IsTutorialWorld(), "native tutorial sandbox selected");
+        var spike = ProbeSpike(pos + Vector2.right * 7);
+        var next = ProbeSpike(pos + Vector2.right * 11);
+        // Let existing replicas settle offscreen before the guest approaches.
+        ScavPlayer.LocalPlayer.Server_TeleportCharacter(new Vector2(-10, -107.75f));
+        guest.Server_TeleportCharacter(new Vector2(-55, -107.75f));
+        yield return new WaitForSecondsRealtime(6f);
+        ScavPlayer.LocalPlayer.Server_TeleportCharacter(away);
+        guest.Server_TeleportCharacter(new Vector2(56, -107.75f));
+        yield return new WaitForSecondsRealtime(4f);
+        Check(Vector2.Distance(ScavPlayer.LocalPlayer.pos, guest.pos) > 150, $"host >150m away host={ScavPlayer.LocalPlayer.pos} guest={guest.pos}");
+        yield return new WaitForSecondsRealtime(1f);
+        Check(NetObjectRegistry.TryGetSyncInfo(spike, out var si) && si.go == spike.gameObject, "initial spike registered with same mesh");
+        Check(NetObjectRegistry.TryGetSyncInfo(next, out var adjacent), "neighbor independently registered");
+        File.WriteAllText(Path.Combine(Folder, "probe-id"), $"{si.syncId.id},{adjacent.syncId.id}");
+        yield return Wait("probe-ready");
+        ProbeLog("host before", si, spike);
+        var entry = spike.GetComponents<Collider2D>().First(c => c.isTrigger);
+        var rockPrefab = Resources.Load<GameObject>("rock") ?? Resources.FindObjectsOfTypeAll<Item>().First(i => i.gameObject.GetComponent<Rigidbody2D>() != null && !i.gameObject.scene.IsValid()).gameObject;
+        var rock = UnityEngine.Object.Instantiate(rockPrefab, entry.bounds.center + Vector3.up * 0.25f, Quaternion.identity);
+        var rb = rock.GetComponent<Rigidbody2D>();
+        rb.bodyType = RigidbodyType2D.Dynamic;
+        rb.simulated = true;
+        rb.velocity = Vector2.down * 3;
+        for (int i = 0; i < 120 && !spike.activated; i++) yield return new WaitForFixedUpdate();
+        Check(spike.activated, "real item collider activated host spike");
+        ProbeLog("host after collision", si, spike);
+        yield return Wait("probe-sampled");
+        // Register a spike already spent, like a streamed object or a late join.
+        var late = ProbeSpike(pos + Vector2.left * 7);
+        Check(!NetObjectRegistry.TryGetSyncInfo(late, out _), "collision happens before first registration");
+        // Step real Physics2D before the fresh trap's first Start/stream pass.
+        Physics2D.SyncTransforms();
+        var freshTrigger = late.GetComponents<Collider2D>().First(c => c.isTrigger);
+        var newRock = UnityEngine.Object.Instantiate(rockPrefab, freshTrigger.bounds.center + Vector3.up * .25f, Quaternion.identity);
+        var newRb = newRock.GetComponent<Rigidbody2D>();
+        newRb.bodyType = RigidbodyType2D.Dynamic;
+        newRb.simulated = true;
+        newRb.velocity = Vector2.down * 3;
+        var mode = Physics2D.simulationMode;
+        try {
+            Physics2D.simulationMode = SimulationMode2D.Script;
+            Physics2D.SyncTransforms();
+            for (int i = 0; i < 15 && !late.activated; i++)
+                Physics2D.Simulate(Time.fixedDeltaTime);
+        } finally {
+            Physics2D.simulationMode = mode;
+        }
+        NetObjectRegistry.TryGetSyncInfo(late, out var lateSi);
+        Check(late.activated && lateSi != null && lateSi.go == late.gameObject, "native contact spent and registered same host spike on this tick");
+        Check(lateSi != null && lateSi.specialdata1.Value == 1, "initial state already spent with no cue");
+        var restored = ProbeSpike(pos + Vector2.left * 11);
+        restored.activated = true;
+        var restoredSi = NetObjectRegistry.Server_EnsureItemIsNetworkRegistered(restored.gameObject);
+        Check(restoredSi != null && restoredSi.specialdata1.Value == 1, "checkpoint-like trap starts with previously spent state");
+        File.WriteAllText(Path.Combine(Folder, "probe-late"), $"{lateSi.syncId.id},{restoredSi.syncId.id}");
+        yield return Wait("probe-finished");
+        // This second collision originates from Body.DropItem on the guest.
+        var release = next.GetComponents<Collider2D>().First(c => c.isTrigger).bounds.center + Vector3.up;
+        int slot = Array.FindIndex(guest.body.slots, entry => entry.canPickUp && entry.transform.childCount == 0);
+        Check(slot >= 0, "guest has a free slot for the drop");
+        var offset = guest.body.slots[slot].transform.position - guest.body.transform.position;
+        guest.Server_TeleportCharacter(release - offset);
+        yield return new WaitForSecondsRealtime(1.5f);
+        var drop = UnityEngine.Object.Instantiate(rockPrefab, release, Quaternion.identity).GetComponent<Item>();
+        guest.body.PickUpItem(drop, slot, true);
+        var dropSi = NetObjectRegistry.Server_EnsureItemIsNetworkRegistered(drop.gameObject);
+        Check(guest.body.GetItem(slot) == drop && dropSi != null, "host seeded the guest slot with a real item");
+        File.WriteAllText(Path.Combine(Folder, "probe-drop"), $"{dropSi.syncId.id},{slot}");
+        yield return Wait("probe-dropped");
+        float deadline = Time.realtimeSinceStartup + 5;
+        while (Time.realtimeSinceStartup < deadline && !next.activated) yield return null;
+        log.l($"[spike-probe] drop host item={drop.transform.position} parent={drop.transform.parent} trigger={release - Vector3.up}");
+        Check(drop.transform.parent == null && next.activated && adjacent.specialdata1.Value == 1,
+            "guest DropItem released on host and collided with the second spike");
+        ProbeLog("host guest-drop spent", adjacent, next);
+        yield return Wait("probe-drop-seen");
+        ProbeLog("host final", si, spike);
+        Signal("host.done");
+    }
+    static IEnumerator SpikeProbeClient() {
+        yield return Wait("probe-id");
+        var ids = File.ReadAllText(Path.Combine(Folder, "probe-id")).Split(',');
+        var id = (knetid)ushort.Parse(ids[0]);
+        var neighborId = (knetid)ushort.Parse(ids[1]);
+        SyncInfo si = null;
+        float end = Time.realtimeSinceStartup + 20f;
+        while (Time.realtimeSinceStartup < end && (!NetObjectRegistry.TryGetSyncInfo(id, out si) || si.go == null)) yield return null;
+        Check(si?.go != null, "guest replica exists before activation");
+        var spike = si.go.GetComponent<SpikeStabberScript>();
+        Check(spike != null && !spike.activated, "guest matching spike starts armed");
+        ProbeLog("guest before", si, spike);
+        Check(NetObjectRegistry.TryGetSyncInfo(neighborId, out var neighbor) && neighbor.go != null, "guest neighbor replica exists");
+        Signal("probe-ready");
+        for (int n = 0; n < 8; n++) {
+            yield return new WaitForSecondsRealtime(n == 0 ? 0.20f : 0.9f);
+            ProbeLog($"guest after {n}", si, spike);
+        }
+        Check(si.specialdata1.Value == 1 && spike.activated && spike.GetComponent<Animator>().GetCurrentAnimatorStateInfo(0).IsName("SpikeStab"),
+            "existing guest replica received and rendered authoritative spent state >5s after collision");
+        Check(neighbor.go != null && !neighbor.go.GetComponent<SpikeStabberScript>().activated, "neighbor stayed armed");
+        var wasActive = spike.gameObject.activeSelf;
+        spike.gameObject.SetActive(false);
+        yield return null;
+        spike.gameObject.SetActive(wasActive);
+        yield return new WaitForSecondsRealtime(0.5f);
+        ProbeLog("guest after disable", si, spike);
+        Check(si.specialdata1.Value == 1 && spike.activated && spike.GetComponent<Animator>().GetCurrentAnimatorStateInfo(0).IsName("SpikeStab"),
+            "same guest replica stays visibly spent after disable/enable");
+        Signal("probe-sampled");
+        yield return Wait("probe-late");
+        var lateIds = File.ReadAllText(Path.Combine(Folder, "probe-late")).Split(',');
+        var lateId = (knetid)ushort.Parse(lateIds[0]);
+        var restoredId = (knetid)ushort.Parse(lateIds[1]);
+        SyncInfo late = null;
+        end = Time.realtimeSinceStartup + 20f;
+        while (Time.realtimeSinceStartup < end && (!NetObjectRegistry.TryGetSyncInfo(lateId, out late) || late.go == null)) yield return null;
+        Check(late?.go != null, "guest replica born spent exists");
+        var lateSpike = late.go.GetComponent<SpikeStabberScript>();
+        yield return new WaitForSecondsRealtime(.5f);
+        ProbeLog("guest born spent", late, lateSpike);
+        var latePose = lateSpike.GetComponent<Animator>().GetCurrentAnimatorStateInfo(0);
+        Check(late.specialdata1.Value == 1 && lateSpike.activated && latePose.IsName("SpikeStab") &&
+            latePose.normalizedTime < .50f && lateSpike.spikeRenderer.transform.localPosition.y > 2f &&
+            lateSpike.GetComponent<SpikeConsumed>() != null && lateSpike.GetComponent<BuildingEntity>().description == Locale.GetBuilding("spikestabberdscused"),
+            $"newly registered live hit replays the attack, normalized={latePose.normalizedTime:F2}");
+        Check(NetObjectRegistry.TryGetSyncInfo(restoredId, out var restored) && restored.go != null, "guest received old spent replica");
+        var restoredSpike = restored.go.GetComponent<SpikeStabberScript>();
+        ProbeLog("guest old spent", restored, restoredSpike);
+        Check(restoredSpike.activated && restoredSpike.GetComponent<Animator>().GetCurrentAnimatorStateInfo(0).normalizedTime >= .99f &&
+            restoredSpike.GetComponent<SpikeConsumed>() == null, "old spent state uses final pose without the attack event");
+        Check(si.go == spike.gameObject && neighbor.go != null && !neighbor.go.GetComponent<SpikeStabberScript>().activated,
+            "existing replicas remain mapped to their own objects");
+        Signal("probe-finished");
+        yield return Wait("probe-drop");
+        var drop = File.ReadAllText(Path.Combine(Folder, "probe-drop")).Split(',');
+        var itemId = (knetid)ushort.Parse(drop[0]);
+        var slot = int.Parse(drop[1]);
+        var body = ScavPlayer.LocalPlayer.body;
+        SyncInfo dropSi = null;
+        end = Time.realtimeSinceStartup + 15;
+        while (Time.realtimeSinceStartup < end &&
+            (!NetObjectRegistry.TryGetSyncInfo(itemId, out dropSi) || dropSi.item == null || body.GetItem(slot) != dropSi.item)) yield return null;
+        Check(dropSi?.item != null && body.GetItem(slot) == dropSi.item, "guest sees the real item in its slot");
+        Check(!neighbor.go.GetComponent<SpikeStabberScript>().activated, "second spike is armed before guest drop");
+        body.DropItem(dropSi.item);
+        Check(dropSi.item.transform.parent == null, "guest locally dropped the item through Body.DropItem");
+        Signal("probe-dropped");
+        SpikeStabberScript other = null;
+        end = Time.realtimeSinceStartup + 10;
+        while (Time.realtimeSinceStartup < end) {
+            other = neighbor.go?.GetComponent<SpikeStabberScript>();
+            if (neighbor.specialdata1.Value == 1 && other != null && other.activated &&
+                other.GetComponent<Animator>().GetCurrentAnimatorStateInfo(0).IsName("SpikeStab"))
+                break;
+            yield return null;
+        }
+        Check(other != null, "current mesh exists after guest drop");
+        ProbeLog("guest guest-drop spent", neighbor, other);
+        Check(other.activated && neighbor.specialdata1.Value == 1 && other.GetComponent<Animator>().GetCurrentAnimatorStateInfo(0).IsName("SpikeStab"),
+            "guest received and rendered the second spike state after its own drop");
+        Signal("probe-drop-seen");
+    }

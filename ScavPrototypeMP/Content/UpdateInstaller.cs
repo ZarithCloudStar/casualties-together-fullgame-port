@@ -29,6 +29,7 @@ internal static class UpdateInstaller {
 
     internal static void Restart() {
         if (Current != State.Ready) return;
+        if (!MayUpdate()) return;
         try {
             string exe = Process.GetCurrentProcess().MainModule.FileName;
             string dir = Path.GetDirectoryName(exe);
@@ -54,6 +55,7 @@ internal static class UpdateInstaller {
 
     internal static void Begin(ReleaseUpdate.Info info) {
         if (Busy || Current == State.Ready) return;
+        if (!MayUpdate()) return;
         if (!CanInstall(info)) {
             Current = State.Failed;
             Status = "此发布没有可用的完整包。";
@@ -63,6 +65,18 @@ internal static class UpdateInstaller {
         Progress = 0;
         Status = "准备下载…";
         Util.StartCoroutine(Run(DownloadCore(info)));
+    }
+
+    static bool MayUpdate() {
+        if (DedicatedServer.Active || DedicatedServer.IsInstanceRunning()
+#if FULLGAME
+            || HeadlessLaunch.HasRunningChild
+#endif
+            ) {
+            Status = "请先在专服控制台执行 stop，停服后再更新。";
+            return false;
+        }
+        return true;
     }
 
     static IEnumerator Run(IEnumerator work) {

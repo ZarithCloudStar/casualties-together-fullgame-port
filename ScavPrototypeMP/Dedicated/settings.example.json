@@ -1,0 +1,16 @@
+{
+  "name": "Casualties Dedicated",
+  "description": "",
+  "type": "private",
+  "password": "",
+  "fps": 30,
+  "verifyHash": true,
+  "enforceMods": false,
+  "rules": {
+    "PLAYER_COUNT_LIMIT": 8,
+    "AutoMinPlrsToStart": 1,
+    "AutoContinue": true,
+    "AutoExitWhenAllDied": false,
+    "AutoExitWhenAllLeft": false
+  }
+}

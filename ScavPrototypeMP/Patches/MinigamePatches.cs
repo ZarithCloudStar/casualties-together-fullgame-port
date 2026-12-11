@@ -2511,10 +2511,13 @@ Util.IsFinite(ml) &&
 si.IsLiquidContainer()
 ) {
 
+bool injected = healer.IsLocal && ml > 0f;
 if (!healer.IsLocal) {
 target.GetCoUtilsInstance().SelectForMPOverride();
 WaterContainerItem wat = si.liquidcontainer;
+float before = wat.CurrentTotal;
 wat.Inject(target.body.limbs[limbId], ml);
+injected = ml > 0f && wat.CurrentTotal < before;
 }
 
 if (do_sound) {
@@ -2525,6 +2528,8 @@ if (DebugHelp._DEV_VISUALISE_NET_EVENTS) {
 DebugHelp.OnNetEvent(target.body.transform.position, $"S: Syringe {healer} -> {target} item:{si}");
 }
 
+if (injected)
+MedicalSync.LogTreatment(healer, target, MedicalChat.Action.Injection);
 return;
 }
 if (healer != null) {
@@ -2664,6 +2669,7 @@ ServerMain.Server_AnnounceSound(targetnb.pos, "bandage", ServerMain.GetListOfCli
 bandagethingcounter = 0;
 }
 
+MedicalSync.LogTreatment(healerPlr, targetnb, MedicalChat.Action.Bandage);
 return;
 }
 Plugin.log.LogError($"Wtf is this bandage bro (server somehow skipped it or wat?): ID:{item_si.item.id}   SCI:{item_si} ");

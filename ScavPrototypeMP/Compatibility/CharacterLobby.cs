@@ -34,6 +34,7 @@ internal static class CharacterLobby {
         if (!Util.GameIsFull()) return;
         Reset();
         if (!Net.IsRunning) return;
+        if (DedicatedServer.Active) return;
         CharacterSelection.RestoreRememberedChoice();
         ChipState.BeginSession();
         ClientSession = Net.IsClient;
@@ -264,10 +265,10 @@ internal static class CharacterLobby {
     // Players who still have to pick or ready up. The host never readies.
     internal static int MissingReadyCount {
         get {
-            if (!Util.GameIsFull() || !Net.IsServer || Net.IsDedicatedServer || Util.IsInWorld()) return 0;
+            if (!Util.GameIsFull() || !Net.IsServer || (Net.IsDedicatedServer && !DedicatedServer.Active) || Util.IsInWorld()) return 0;
             int missing = 0;
             foreach (var player in ScavPlayer.ClientIdToPlayerDict.Values) {
-                if (player == null || player.IsHost) continue;
+                if (player == null || (player.IsHost && !DedicatedServer.Active)) continue;
                 if (!player.characterChosen || !player.lobbyReady) missing++;
             }
             return missing;
@@ -305,7 +306,7 @@ internal static class CharacterLobby {
     internal static void ServerSetReady(knetid id, bool ready) {
         if (!Util.GameIsFull() || !Net.IsServer) return;
         if (!ScavPlayer.ClientIdToPlayerDict.TryGetValue(id, out var player) || player == null) return;
-        if (player.IsHost) return;
+        if (player.IsHost && !DedicatedServer.Active) return;
         if (ready && !player.characterChosen) {
             log.warn($"CHARACTER: player={player.playerName} tried to ready without a character");
             return;

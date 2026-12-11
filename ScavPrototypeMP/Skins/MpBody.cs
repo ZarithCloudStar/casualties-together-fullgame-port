@@ -172,7 +172,7 @@ internal static class MpBody {
         // prior-slot body sprites (late join was leaving slot body + stock head).
         if (SpriteReplacerPlugin.IsDefaultSlotName(SpriteReplacerPlugin.ActiveSlot)
             || sprites == null
-            || sprites.Count == 0) {
+            || !SpriteReplacerPlugin.HasLoadedArt) {
             SkinTrace.Event("apply-local-stock",
                 SkinTrace.SlotSummary(SpriteReplacerPlugin.ActiveSlot, sprites, SpriteReplacerPlugin.ActiveSpecies)
                 + " " + SkinTrace.BodyState(_localBody));
@@ -200,6 +200,7 @@ internal static class MpBody {
         if (face != null) {
             SpriteReplacerPlugin.ApplyReplacementToFace(face, sprites);
         }
+        WearableSkinBinding.RefreshBody(_localBody);
     }
 
     // SR Reset + FacialExpression field restore. ClearRemoteSkin used to leave custom heads.
@@ -215,16 +216,9 @@ internal static class MpBody {
             binding.Reset();
         }
 
-        SkinSpriteReplacer[] leftover = body.GetComponentsInChildren<SkinSpriteReplacer>(true);
-        for (int i = 0; i < leftover.Length; i++) {
-            SkinSpriteReplacer replacer = leftover[i];
-            if (replacer == null) {
-                continue;
-            }
-
-            replacer.Restore();
-            UnityEngine.Object.Destroy(replacer);
-        }
+        foreach (var renderer in SkinArt.BodyRenderers(body))
+            renderer.GetComponent<SkinSpriteReplacer>()?.Restore();
+        WearableSkinBinding.ReleaseBody(body);
 
         FacialExpression face = FindFace(body);
         if (face != null) {
@@ -434,7 +428,7 @@ internal static class MpBody {
     }
 
     internal static bool ApplyRemoteSkin(uint networkClientId, uint playerId,
-        IReadOnlyDictionary<string, Sprite> sprites, string setName, int species) {
+        IReadOnlyDictionary<string, Sprite> sprites, string setName, int species, bool faceInitialized = false) {
         if (!IsActive || sprites == null) {
             SkinTrace.Event("apply-remote-skip", SkinTrace.Ids(networkClientId, playerId)
                 + " reason=" + (!IsActive ? "inactive" : "null-sprites")
@@ -491,9 +485,13 @@ internal static class MpBody {
             return false;
         }
 
+        FacialExpression face = FindFace(body);
         BodySkinBinding binding = body.GetComponent<BodySkinBinding>();
         if (binding == null) {
             binding = body.gameObject.AddComponent<BodySkinBinding>();
+        } else if (!faceInitialized && binding.MatchesRemote(body, sprites, setName, face)) {
+            // A periodic retry can see the same skin and renderer rig indefinitely.
+            return true;
         }
 
         IReadOnlyDictionary<string, Sprite> mapped =
@@ -504,11 +502,10 @@ internal static class MpBody {
             + " liveSpecies=" + liveSpecies
             + " " + SkinTrace.BodyState(body)
             + " " + SkinTrace.SlotSummary(setName, mapped, liveSpecies));
-        binding.Bind(body, mapped, setName, sprites);
+        binding.Bind(body, mapped, setName, sprites, face);
 
         // facialExpression caches stock head/eye sprites in fields; MP used to skip face
         // replacement and only hope SpriteRenderer hooks caught them after a full Bind.
-        FacialExpression face = FindFace(body);
         if (face != null) {
             SpriteReplacerPlugin.ApplyReplacementToFace(face, mapped);
         } else {
@@ -517,6 +514,7 @@ internal static class MpBody {
         }
 
         WoundViewIntegration.RefreshForBody(body);
+        WearableSkinBinding.RefreshBody(body);
         return true;
     }
 
@@ -633,9 +631,9 @@ internal static class MpBody {
     }
 
     private static bool CoreAvailable() {
-        // cUCoreLib hard dep. IsAvailable is false until its multiplayer bridge is up.
+        // Await the plugin and its bridge before resolving Together's networking members.
         try {
-            return MultiplayerApi.IsAvailable;
+            return CuCoreRuntime.Assembly != null && MultiplayerApi.IsAvailable;
         } catch {
             return false;
         }
@@ -644,7 +642,7 @@ internal static class MpBody {
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool ActiveCore() {
         try {
-            return MultiplayerApi.IsAvailable && MultiplayerApi.IsRunning;
+            return MultiplayerApi.IsRunning;
         } catch {
             return false;
         }

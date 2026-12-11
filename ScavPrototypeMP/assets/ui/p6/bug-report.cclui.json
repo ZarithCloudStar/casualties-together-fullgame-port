@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "together.p6.bug-report",
+  "target": "overlay",
+  "width": 1920,
+  "height": 1080,
+  "sortingOrder": 5000,
+  "closeOnEscape": true,
+  "backdrop": "game",
+  "elements": [
+    {"id": "dimmer", "name": "Dimmer", "type": "image", "anchorMin": [0, 0], "anchorMax": [1, 1], "pos": [0, 0], "size": [0, 0], "sprite": "whitesquare", "imageType": "simple", "color": "#000000AE", "preserveAspect": false, "children": [
+      {"id": "window", "name": "Window", "type": "panel", "sprite": "uiBlock", "size": [820, 430], "children": [
+        {"id": "title", "name": "Title", "type": "text", "pos": [0, 170], "size": [720, 48], "fontSize": 28, "align": "Center", "expose": true},
+        {"id": "description", "name": "Description", "type": "input", "pos": [0, 86], "size": [720, 56], "placeholder": "", "expose": true, "characterLimit": 500},
+        {"id": "hint", "name": "Hint", "type": "text", "pos": [0, 20], "size": [720, 90], "fontSize": 18, "align": "Center", "raycast": false, "expose": true},
+        {"id": "status", "name": "Status", "type": "text", "pos": [0, -58], "size": [720, 40], "fontSize": 16, "align": "Center", "raycast": false, "expose": true},
+        {"id": "export", "name": "Export", "type": "button", "pos": [-190, -137], "size": [300, 54], "sprite": "uiBlockSmall", "color": "#00FF25FF", "textColor": "#FFFFFFFF", "expose": true},
+        {"id": "close", "name": "Close", "type": "button", "pos": [190, -137], "size": [300, 54], "sprite": "uiBlockSmall", "color": "#7B7B7BFF", "textColor": "#FFFFFFFF", "expose": true}
+      ]}
+    ]}
+  ]
+}

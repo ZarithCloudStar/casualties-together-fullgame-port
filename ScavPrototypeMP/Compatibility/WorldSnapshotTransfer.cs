@@ -26,6 +26,7 @@ internal static class WorldSnapshotTransfer {
     internal static bool BaselineEntities;
     static bool awaitingMode;
     internal static bool BlockClientObjects => Net.IsClient && (awaitingMode || (SnapshotMode && !Applied));
+    internal static bool AwaitingMode => awaitingMode;
     internal static void AwaitGenerationMode() { awaitingMode = true; }
     internal static string Token { get; private set; }
     static byte[][] published, received;
@@ -46,6 +47,16 @@ internal static class WorldSnapshotTransfer {
     static readonly HashSet<knetid> rejected = new();
     static readonly Dictionary<knetid, string> expectedAck = new();
     static readonly Dictionary<int, GameObject> clientObjects = new();
+
+    internal static void ForgetRecipient(knetid id) {
+        acknowledged.Remove(id);
+        sending.Remove(id);
+        rejected.Remove(id);
+        expectedAck.Remove(id);
+    }
+
+    static LiteEntitySystem.NetPlayer Recipient(knetid id) =>
+        id.id > 0 && id.id <= byte.MaxValue ? Net.ServerEntityManager?.GetPlayer((byte)id.id) : null;
     static int nextKey = 60000;
 
     internal static object Session => Net.IsServer ? (object)Net.ServerEntityManager : Net.ClientEntityManager;
@@ -176,10 +187,11 @@ internal static class WorldSnapshotTransfer {
     }
     internal static void Send(knetid id) {
         SessionLog.Event("WORLD SNAPSHOT SEND BEGIN", $"client={id} token={Token}");
-        if (published == null || Failed || !sending.Add(id)) return;
+        var recipient = Recipient(id);
+        if (published == null || Failed || recipient == null || !sending.Add(id)) return;
         rejected.Remove(id);
         acknowledged.Remove(id);
-        Util.StartCoroutine(SendFragments(id, Token, published, Session));
+        Util.StartCoroutine(SendFragments(id, Token, published, Session, recipient));
     }
     static byte[] Pack(byte[][] parts) {
         using var stream = new MemoryStream(); using var w = new BinaryWriter(stream);
@@ -187,7 +199,7 @@ internal static class WorldSnapshotTransfer {
         if (stream.Length > MaxBytes) throw new InvalidDataException("Checkpoint transfer too large.");
         return stream.ToArray();
     }
-    static IEnumerator SendFragments(knetid id, string token, byte[][] parts, object owner) {
+    static IEnumerator SendFragments(knetid id, string token, byte[][] parts, object owner, LiteEntitySystem.NetPlayer recipient) {
         byte[] bytes = null;
 #if TESTING
         string fault = WorldCheckpointRegression.Enabled ? WorldCheckpointRegression.Fault : "";
@@ -217,7 +229,7 @@ internal static class WorldSnapshotTransfer {
 #endif
         float start = Time.realtimeSinceStartup;
         for (int i = 0; i < chunks; i++) {
-            if (!Net.IsServer || !ReferenceEquals(owner, Session) || Token != token || Failed || world != WorldGeneration.world) yield break;
+            if (!Net.IsServer || !ReferenceEquals(owner, Session) || Token != token || Failed || world != WorldGeneration.world || !ReferenceEquals(Recipient(id), recipient)) yield break;
             w = Net.CreateWriter(NetmsgId.CLIENT_WorldSnapshot);
             int index = i;
 #if TESTING
@@ -230,12 +242,14 @@ internal static class WorldSnapshotTransfer {
             Net.Server_SendTo(DeliveryMethod.ReliableOrdered, w, id);
             if (i % 16 == 15) yield return null;
         }
-        w = Net.CreateWriter(NetmsgId.CLIENT_WorldSnapshot); w.Put((byte)2); w.Put(token); w.Put(chunks); w.Put(expectedAck[id]);
+        if (Token != token || !ReferenceEquals(owner, Session) || !ReferenceEquals(Recipient(id), recipient) ||
+            Failed || !expectedAck.TryGetValue(id, out var hash)) yield break;
+        w = Net.CreateWriter(NetmsgId.CLIENT_WorldSnapshot); w.Put((byte)2); w.Put(token); w.Put(chunks); w.Put(hash);
         Net.Server_SendTo(DeliveryMethod.ReliableOrdered, w, id);
         SessionLogGame.WorldSnapshot($"WORLD-SNAPSHOT: sent client={id} token={token} bytes={bytes.Length} chunks={chunks} sha256={Hash(bytes)}");
         while (Net.IsServer && ReferenceEquals(owner, Session) && Token == token && !acknowledged.ContainsKey(id) && !rejected.Contains(id) &&
-            ServerMain.AllClientIdsExceptHost.Contains(id) && Time.realtimeSinceStartup - start < Timeout) yield return null;
-        if (Token != token || !ReferenceEquals(owner, Session)) yield break;
+            ReferenceEquals(Recipient(id), recipient) && Time.realtimeSinceStartup - start < Timeout) yield return null;
+        if (Token != token || !ReferenceEquals(owner, Session) || !ReferenceEquals(Recipient(id), recipient)) yield break;
         sending.Remove(id);
         expectedAck.Remove(id);
         if (Net.IsServer && Token == token && !acknowledged.ContainsKey(id) && !rejected.Contains(id) && ServerMain.AllClientIdsExceptHost.Contains(id)) {
@@ -256,7 +270,8 @@ internal static class WorldSnapshotTransfer {
             if (op == 0) {
                 if (r.GetInt() != Protocol) throw new InvalidDataException("Snapshot protocol version mismatch.");
                 string token = r.GetString();
-                if (!SnapshotMode || token != Token || incoming != null || received != null || Applied) throw new InvalidDataException("Unexpected/stale snapshot manifest.");
+                if (token != Token) return;
+                if (!SnapshotMode || incoming != null || received != null || Applied) throw new InvalidDataException("Unexpected snapshot manifest.");
                 width = r.GetUInt(); height = r.GetUInt(); biome = r.GetInt(); saveId = r.GetInt();
                 expectedBytes = r.GetInt(); expectedChunks = r.GetInt(); digest = r.GetString();
                 if (width == 0 || height == 0 || (long)width * height > 16 * 1024 * 1024 ||
@@ -293,7 +308,7 @@ internal static class WorldSnapshotTransfer {
     }
     [ServerReceiver((byte)NetmsgId.SERVER_WorldSnapshot)]
     static void ReceiveAck(knetid id, NetDataReader r) {
-        if (!Net.IsServer || !SnapshotMode) return;
+        if (!Net.IsServer || !SnapshotMode || Recipient(id) == null) return;
         try {
             byte op = r.GetByte(); string token = r.GetString();
             if (token != Token) return;

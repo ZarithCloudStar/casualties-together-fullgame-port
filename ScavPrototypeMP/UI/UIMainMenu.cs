@@ -181,7 +181,7 @@ return IsOpen() && current_tab == menutab_settings;
 }
 
 
-internal const string CoreLibPluginGuid = "net.cucorelib";
+internal const string CoreLibPluginGuid = CuCoreRuntime.PluginGuid;
 internal const string CoreLibMissingLabel = "CUCoreLib not found";
 
 internal static bool CoreLibLoaded {
@@ -396,6 +396,8 @@ GUI.skin.label.alignment = ogalign;
 
 _GUI__PanelInfo();
 HostTransferUI.DrawLobbyAction();
+if (Net.Transport is TransportSteamworks steam && steam.ManagedReceiveActive &&
+    GUILayout.Button("Use main-thread Steam receive")) steam.FallBackToMainThreadReceive();
 
 var should_do_buttons_usable = Util.IsInWorld() && !UIMainMenu.IsOpen();
 
@@ -558,6 +560,9 @@ public static List<string> AllowedMods = new List<string> {
 
 internal static void _GUI_DrawMPMainMenu() {
 if (!mainmenu_open) return;
+#if FULLGAME
+if (Together.UI.P6.P6Screens.OwnsInput) return;
+#endif
 
 // 版本更新弹窗是模态的：打开时只画它，避免底下的按钮被同一次点击触发。
 if (UpdateChecker.PopupOpen) {
@@ -949,11 +954,14 @@ GUILayout.EndHorizontal();
 
 static void _GUI___DirectConnect_DoSteamConnectButtons(Rect r2, float fieldheight, float fieldnameswidth, float fieldswidth, float bigheight) {
 
+#if FULLGAME
+HeadlessLaunch.Draw();
+#endif
 if (GUILayout.Button(Lang.Get("mmct_steam_createlobby"), GUILayout.Height(bigheight))) {
 
 var type = KSteam.NumToLobbyType(_STEAM_CHOSEN_LOBBYTYPE);
 
-var nettttt = Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED ? Net.NetType.DedicatedServer : Net.NetType.Host;
+var nettttt = !Util.GameIsFull() && Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED ? Net.NetType.DedicatedServer : Net.NetType.Host;
 
 Multiplayer.DoMultiplayerStatusMessageLog($"User pressed Create Lobby! {type} -> {nettttt}");
 
@@ -1097,8 +1105,10 @@ var ogeneabled = GUI.enabled;
 if (Net.IsRunning) {
 GUI.enabled = false;
 }
+if (!Util.GameIsFull()) {
 Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED = GUILayout.Toggle(Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED, Lang.Get("mmct_sconfig_dedicated"));
 DoTooltipOnLastGUIRect(GUI.enabled ? "mmct_sconfig_dedicated_tooltip" : "mmct_sconfig_dedicated_disabled");
+}
 
 GUI.enabled = ogeneabled;
 
@@ -1350,6 +1360,7 @@ GUILayout.Space(15 * GetMenuUIScale());
 if (Util.GameIsFull()) {
 LobbyCharacterPanel.DrawModMenuButton(bigheight);
 LobbyReadyUI.DrawHostStartButtons(bigheight);
+Together.UI.P6.P6GamemodeMenu.DrawButton(bigheight);
 LobbyReadyUI.DrawClientReadyButton(bigheight);
 SaveCurrentLayerExit.DrawButton(bigheight);
 SandboxMode.DrawButton(bigheight);
@@ -1410,7 +1421,7 @@ GUILayout.Label(Lang.Get("mmct_canthostinworld"));
 } else {
 if (multiplayer_method_menu == 0) {
 
-if (Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED) {
+if (!Util.GameIsFull() && Multiplayer.SERVER_TOGGLE_SHOULD_HOST_DEDICATED) {
 if (GUILayout.Button(Lang.Get("mmct_startserver"), GUILayout.Height(bigheight))) {
 Multiplayer.DoMultiplayerStatusMessageLog("Start Server clicked!");
 TransportLiteNetLib.OnWantToConnect(USERINPUT_IPPORT, Net.NetType.DedicatedServer);
@@ -1525,8 +1536,11 @@ Util.PlayUISound(PlayerCamera.UISoundType.MiniClick);
 
 
 static string[] _CONNECTIONSECONDPANEL_TOOLBAR_STRS = new string[] {
-"AAAAAAAAA",
-"BBBBBBBBB"
+"",
+"",
+#if FULLGAME
+"",
+#endif
 };
 static int _CONNECTIONSECONDPANEL_TOOLBAR = 1;
 static void _GUI__ConnectionSecondPanel(Rect r2) {
@@ -1539,6 +1553,9 @@ GUI.skin.label.alignment = TextAnchor.UpperCenter;
 
 _CONNECTIONSECONDPANEL_TOOLBAR_STRS[0] = Lang.Get("mmct_plrs");
 _CONNECTIONSECONDPANEL_TOOLBAR_STRS[1] = Lang.Get("mmct_rules");
+#if FULLGAME
+_CONNECTIONSECONDPANEL_TOOLBAR_STRS[2] = Lang.Get("mmct_profile");
+#endif
 
 _CONNECTIONSECONDPANEL_TOOLBAR = GUILayout.Toolbar(_CONNECTIONSECONDPANEL_TOOLBAR, _CONNECTIONSECONDPANEL_TOOLBAR_STRS);
 
@@ -1997,8 +2014,10 @@ GUILayout.EndScrollView();
 
 
 _GUI___ConnectionSecondPanel_ContentRender_RenderRulesList(r2);
-
-
+#if FULLGAME
+} else if (_CONNECTIONSECONDPANEL_TOOLBAR == 2) {
+ProfileConsent.Draw(r2);
+#endif
 }
 GUI.skin.label.alignment = TextAnchor.UpperLeft;
 GUI.skin.label.fontSize = ogfontsize;
@@ -2580,7 +2599,14 @@ SettingsJsonThing.json.Save();
 SpriteReplacerPlugin.SyncSpeciesCache();
 },
 };
+#if FULLGAME
+internal static SettingsTab _bugreport_setting_tab = new SettingsTab {
+name = "p6_ui_bug-report.title",
+gui_func = _ => Together.UI.P6.P6BugReport.DrawSettingsButton(),
+};
+#else
 internal static SettingsTab _bugreport_setting_tab = null;
+#endif
 public static SettingsTab cur_settings_tab = _general_setting_tab;
 public static List<SettingsTab> ALL_SETTINGS = new List<SettingsTab> {
 _general_setting_tab,
@@ -2984,6 +3010,10 @@ GUILayout.Space(10 * GetMenuUIScale());
 
 //TODO steam guide link
 _GUI__AboutMenuLinkButton(Lang.Get("mmta_og_download"), Constants.OG_DOWNLOAD_URL, r);
+#if FULLGAME
+_GUI__AboutMenuLinkButton(Lang.Get("p6_docs_guide"), "https://github.com/" + ReleaseUpdate.Repository + "#readme", r);
+_GUI__AboutMenuLinkButton(Lang.Get("p6_docs_site"), "https://casutogether.com/", r);
+#endif
 _GUI__AboutMenuLinkButton(Lang.Get("mmta_discord"), Constants.OG_MOD_DISCORD_URL, r);
 
 

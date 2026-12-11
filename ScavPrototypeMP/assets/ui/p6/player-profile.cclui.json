@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "name": "together.p6.player-profile",
+  "target": "overlay",
+  "width": 1920,
+  "height": 1080,
+  "sortingOrder": 5000,
+  "closeOnEscape": true,
+  "backdrop": "game",
+  "elements": [
+    {"id": "window", "name": "Window", "type": "panel", "sprite": "uiBlock", "size": [720, 640], "children": [
+      {"id": "close", "name": "Close", "type": "button", "anchorMin": [1, 1], "anchorMax": [1, 1], "pivot": [1, 1], "pos": [-12, -12], "size": [48, 48], "sprite": "uiBlockSmall", "text": "X", "textColor": "#FFFFFFFF", "expose": true},
+      {"id": "title", "name": "Title", "type": "text", "pos": [0, 252], "size": [640, 48], "text": "", "fontSize": 28, "expose": true, "align": "Center", "wrap": false, "autoSize": true, "minFontSize": 16, "maxFontSize": 28, "raycast": false},
+      {"id": "identity", "type": "text", "pos": [0, 194], "size": [620, 46], "text": "", "fontSize": 17, "expose": true, "align": "Center", "raycast": false},
+      {"id": "species", "type": "text", "pos": [0, 122], "size": [620, 46], "text": "", "fontSize": 23, "expose": true, "align": "Center", "raycast": false},
+      {"id": "status", "type": "text", "pos": [0, 75], "size": [620, 46], "text": "", "fontSize": 23, "expose": true, "align": "Center", "raycast": false},
+      {"id": "trustSource", "type": "text", "pos": [0, 0], "size": [620, 46], "text": "", "fontSize": 20, "expose": true, "align": "Center", "raycast": false},
+      {"id": "trusted", "type": "button", "pos": [-204, -68], "size": [184, 56], "sprite": "uiBlockSmall", "text": "", "fontSize": 21, "align": "Center", "wrap": true, "autoSize": true, "minFontSize": 13, "maxFontSize": 21, "textPadding": [8, 8, 4, 4], "expose": true},
+      {"id": "neutral", "type": "button", "pos": [0, -68], "size": [184, 56], "sprite": "uiBlockSmall", "text": "", "fontSize": 21, "align": "Center", "wrap": true, "autoSize": true, "minFontSize": 13, "maxFontSize": 21, "textPadding": [8, 8, 4, 4], "expose": true},
+      {"id": "untrusted", "type": "button", "pos": [204, -68], "size": [184, 56], "sprite": "uiBlockSmall", "text": "", "fontSize": 21, "align": "Center", "wrap": true, "autoSize": true, "minFontSize": 13, "maxFontSize": 21, "textPadding": [8, 8, 4, 4], "expose": true},
+      {"id": "forget", "type": "button", "pos": [0, -139], "size": [265, 56], "sprite": "uiBlockSmall", "text": "", "fontSize": 21, "align": "Center", "wrap": true, "autoSize": true, "minFontSize": 13, "maxFontSize": 21, "textPadding": [8, 8, 4, 4], "expose": true},
+      {"id": "report", "type": "button", "pos": [-163, -233], "size": [285, 56], "sprite": "uiBlockSmall", "text": "", "fontSize": 21, "align": "Center", "wrap": true, "autoSize": true, "minFontSize": 13, "maxFontSize": 21, "textPadding": [8, 8, 4, 4], "expose": true},
+      {"id": "ban", "type": "button", "pos": [163, -233], "size": [285, 56], "sprite": "uiBlockSmall", "text": "", "fontSize": 21, "align": "Center", "wrap": true, "autoSize": true, "minFontSize": 13, "maxFontSize": 21, "textPadding": [8, 8, 4, 4], "expose": true},
+      {"id": "notice", "type": "text", "pos": [0, -282], "size": [620, 37], "text": "", "fontSize": 16, "expose": true, "align": "Center", "raycast": false}
+    ]}
+  ]
+}

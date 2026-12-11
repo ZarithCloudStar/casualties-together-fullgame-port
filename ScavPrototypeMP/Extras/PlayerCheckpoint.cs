@@ -116,6 +116,12 @@ public static class PlayerCheckpoint {
             return;
         if (!Net.IsServer)
             return;
+        if (plr.checkpointRestoreFailed) {
+#if FULLGAME
+            if (checkedWrite) throw new IOException($"Player checkpoint still requires recovery: {plr.playerName}");
+#endif
+            return;
+        }
 
         _writing = true;
         var previousPath = SavesystemPatch.savedatapathreplacement;
@@ -144,7 +150,7 @@ public static class PlayerCheckpoint {
     }
 
     public static bool TryLoadBodyOnly(ScavPlayer plr) {
-        if (SavesystemPatch.PreserveSave)
+        if (SavesystemPatch.PreserveSave || RestoringBody)
             return false;
         if (!Net.IsServer || plr == null || plr.body == null)
             return false;
@@ -161,7 +167,13 @@ public static class PlayerCheckpoint {
         var previousPath = SavesystemPatch.savedatapathreplacement;
         var camera = PlayerCamera.main;
         var previousBody = camera.body;
-        BeginGearCapture();
+        List<ParkedGear> previousGear = null;
+        HashSet<MonoBehaviour> previousComponents = null;
+        CharacterHealthStateSyncPacket previousHealth = default;
+        var previousSkills = plr.body.skills;
+        bool captureStarted = false;
+        bool committed = false;
+        ItemSync.SuppressContainerWrite++;
         bool wasRestoring = RestoringBody;
         RestoringBody = true;
         try {
@@ -175,35 +187,72 @@ public static class PlayerCheckpoint {
                 throw new InvalidDataException("Incomplete body checkpoint.");
             if (((JArray)saved["items"]).Count != ((JArray)saved["itemComponents"]).Count)
                 throw new InvalidDataException("Checkpoint item/component count mismatch.");
-            _gear.Remove(plr.playerId); // never reclaim the retired inventory during EndGearCapture
-            ClearRestoredInventory(plr.body);
+            if (saved["bodyComponents"] is not JObject || saved["limbComponents"] is not JArray ||
+                ((JArray)saved["limbs"]).Count != plr.body.limbs.Length ||
+                ((JArray)saved["limbComponents"]).Count != plr.body.limbs.Length)
+                throw new InvalidDataException("Incomplete body or limb component data.");
+
+            previousComponents = new HashSet<MonoBehaviour>(SavedComponents(plr.body));
+            previousHealth.Write(plr.body);
+            previousGear = new List<ParkedGear>();
+            ParkInventory(plr.body, previousGear);
+            BeginGearCapture();
+            captureStarted = true;
             SaveSystem.loadedRun = true;
             SaveSystem_HasSave_MultiplayerPatch.force = true;
             camera.body = plr.body;
             SaveSystem_LoadGame_MultiplayerPatch.ForceLoad();
+            // Vanilla can catch a failed item creation internally and continue.
+            if (_born.Count != ((JArray)saved["items"]).Count || _born.Any(item => item == null))
+                throw new InvalidDataException("Checkpoint did not recreate every inventory record.");
             RecipeProgress.RestoreBlueprintXp(saved, plr);
 
-            // stock leaves a second item for the same slot loose at this spot. the spawn move does not bring those along.
-            EndGearCapture(plr);
-            RegisterBody(plr.body);
+            committed = true;
+            plr.checkpointRestoreFailed = false;
+            if (plr.ServerPlayerState != null)
+                plr.ServerPlayerState.loaded_save = true;
+#if FULLGAME
+            plr.startChallengesResolved = true;
+#endif
+            int born = _born.Count;
+            EndGearCapture(plr, true);
+            foreach (var component in previousComponents)
+                if (component != null) UnityEngine.Object.DestroyImmediate(component);
+            plr.body.mindWipe = plr.body.GetComponent<MindwipeScript>();
+            foreach (var gear in previousGear)
+                RetireInventoryItem(gear.item);
+            log.l($"LOAD: body-only player={plr.playerName} items={born} freeSlots={FreeSlots(plr.body)}/{plr.body.slots?.Length ?? 0}");
 
             if (plr.netBody != null) plr.netBody.SetBodyPosition(pos);
             else plr.body.transform.position = pos;
-            if (plr.ServerPlayerState != null) {
-                plr.ServerPlayerState.loaded_save = true;
+            if (plr.ServerPlayerState != null)
                 plr.ServerPlayerState.did_give_spawn_location_from_a_save = false;
-            }
             return true;
         } catch (Exception e) {
+            if (!committed) plr.checkpointRestoreFailed = true;
             log.error($"PlayerCheckpoint.TryLoadBodyOnly {plr}\n{e}");
-            return false;
+            return committed;
         } finally {
-            RestoringBody = wasRestoring;
-            EndGearCapture(plr);
-            snap.Restore();
-            SaveSystem_HasSave_MultiplayerPatch.force = false;
-            SavesystemPatch.savedatapathreplacement = previousPath;
-            camera.body = previousBody;
+            try {
+                if (captureStarted && !committed) {
+                    EndGearCapture(plr, false);
+                    foreach (var component in SavedComponents(plr.body).ToArray())
+                        if (!previousComponents.Contains(component)) UnityEngine.Object.DestroyImmediate(component);
+                    plr.body.mindWipe = plr.body.GetComponent<MindwipeScript>();
+                    previousHealth.Apply(plr.body);
+                    plr.body.skills = previousSkills;
+                }
+                if (!committed && previousGear != null)
+                    foreach (var gear in previousGear) gear.Restore();
+            } finally {
+                ItemSync.SuppressContainerWrite--;
+                RestoringBody = wasRestoring;
+                snap.Restore();
+                SaveSystem_HasSave_MultiplayerPatch.force = false;
+                SavesystemPatch.savedatapathreplacement = previousPath;
+                camera.body = previousBody;
+            }
+            if (previousGear != null) RegisterBody(plr.body);
             ApplyLocalCraftMarkers();
 #if FULLGAME
             // ForceLoad temporarily targets another player's body and changes
@@ -240,20 +289,68 @@ public static class PlayerCheckpoint {
         }
     }
 
-    static void ClearRestoredInventory(Body body) {
-        // Include inactive bag contents and prior root-parked gear. Detach now:
-        // Unity Destroy is deferred, and vanilla must see empty slots this frame.
-        var items = body.GetComponentsInChildren<Item>(true);
-        for (int i = items.Length - 1; i >= 0; i--) {
-            var item = items[i];
-            if (item == null) continue;
-            if (item.TryGetComponent<Wearable>(out var wear)) wear.ClearSprites();
+    static IEnumerable<MonoBehaviour> SavedComponents(Body body) {
+        foreach (var component in body.GetComponents<MonoBehaviour>())
+            if (component != null && component.GetType().IsDefined(typeof(Saveable), true)) yield return component;
+        foreach (var limb in body.limbs)
+            foreach (var component in limb.GetComponents<MonoBehaviour>())
+                if (component != null && component.GetType().IsDefined(typeof(Saveable), true)) yield return component;
+    }
+
+    readonly struct ParkedGear {
+        internal readonly Item item;
+        readonly Transform parent;
+        readonly Vector3 position, scale;
+        readonly Quaternion rotation;
+        readonly int sibling;
+        readonly bool active;
+
+        internal ParkedGear(Item item) {
+            this.item = item;
+            var transform = item.transform;
+            parent = transform.parent;
+            position = transform.localPosition;
+            scale = transform.localScale;
+            rotation = transform.localRotation;
+            sibling = transform.GetSiblingIndex();
+            active = item.gameObject.activeSelf;
+        }
+
+        internal void Restore() {
+            if (item == null) return;
+            var transform = item.transform;
+            transform.SetParent(parent, false);
+            transform.localPosition = position;
+            transform.localScale = scale;
+            transform.localRotation = rotation;
+            transform.SetSiblingIndex(sibling);
+            item.gameObject.SetActive(active);
+        }
+    }
+
+    static void ParkInventory(Body body, List<ParkedGear> parked) {
+        // Only move the outer item. Bag contents stay attached and inactive.
+        foreach (var item in body.GetComponentsInChildren<Item>(true)) {
+            if (item == null || !item.transform.IsChildOf(body.transform)) continue;
+            if (item.transform.parent.GetComponentInParent<Item>(true) != null) continue;
+            parked.Add(new ParkedGear(item));
             item.gameObject.SetActive(false);
             item.transform.SetParent(null);
-            if (NetObjectRegistry.TryGetSyncInfo(item.gameObject, out var sync) && sync != null && !sync.IsDestroyed)
+        }
+    }
+
+    static void RetireInventoryItem(Item item) {
+        if (item == null) return;
+        var hierarchy = item.GetComponentsInChildren<Item>(true);
+        for (int i = hierarchy.Length - 1; i >= 0; i--) {
+            var part = hierarchy[i];
+            if (part == null) continue;
+            if (part.TryGetComponent<Wearable>(out var wear)) wear.ClearSprites();
+            part.gameObject.SetActive(false);
+            part.transform.SetParent(null);
+            if (NetObjectRegistry.TryGetSyncInfo(part.gameObject, out var sync) && sync != null && !sync.IsDestroyed)
                 sync.Destroy();
-            else
-                UnityEngine.Object.Destroy(item.gameObject);
+            UnityEngine.Object.Destroy(part.gameObject);
         }
     }
 
@@ -542,7 +639,9 @@ public static class PlayerCheckpoint {
     // items born while a save is being applied. stock parks the extras at the body, then the spawn move leaves them there.
     static bool _capture;
     static readonly List<Item> _born = new List<Item>();
-    static readonly Dictionary<ushort, List<Item>> _gear = new Dictionary<ushort, List<Item>>();
+    // keyed by persistent id, not playerId: a reconnect can be handed a new playerId,
+    // and reusing a retired playerId must never hand a player another player's gear.
+    static readonly Dictionary<string, List<Item>> _gear = new Dictionary<string, List<Item>>(StringComparer.Ordinal);
 
     internal static void BeginGearCapture() {
         _capture = true;
@@ -556,40 +655,49 @@ public static class PlayerCheckpoint {
             _born.Add(item);
     }
 
-    // safe to call twice. the second one finds the list already stored.
-    internal static void EndGearCapture(ScavPlayer plr) {
-        if (!_capture && _born.Count == 0)
-            return;
+    static void EndGearCapture(ScavPlayer plr, bool succeeded) {
         _capture = false;
-        if (plr == null) {
-            _born.Clear();
+        var captured = _born.ToArray();
+        _born.Clear();
+        if (!succeeded) {
+            foreach (var item in captured)
+                RetireInventoryItem(item);
             return;
         }
-        ushort id = plr.playerId;
-        if (!_gear.TryGetValue(id, out List<Item> list)) {
-            list = new List<Item>();
-            _gear[id] = list;
-        }
-        for (int i = 0; i < _born.Count; i++) {
-            Item item = _born[i];
-            if (item != null && !list.Contains(item))
-                list.Add(item);
-        }
-        _born.Clear();
-        Reclaim(plr.body, list);
+
+        string id = PersistentKey(plr);
+        var list = new List<Item>(captured);
+        if (id != null) _gear[id] = list;
+        Reclaim(plr.body, list, id);
     }
 
     internal static void ReclaimGear(ushort playerId) {
-        if (!_gear.TryGetValue(playerId, out List<Item> list))
-            return;
         if (!ScavPlayer.TryGetPlayerFromClientId(playerId, out ScavPlayer plr) || plr == null)
             return;
-        if (Reclaim(plr.body, list))
+        string key = PersistentKey(plr);
+        if (string.IsNullOrEmpty(key) || !_gear.TryGetValue(key, out List<Item> list))
+            return;
+        if (list.Count > 0)
+            log.l($"[gear] reclaim player={plr.playerName} key={key} items={list.Count}");
+        if (Reclaim(plr.body, list, key))
             RegisterBody(plr.body);
     }
 
-    internal static void ForgetGear(ushort playerId) {
-        _gear.Remove(playerId);
+    internal static void ForgetGear(ScavPlayer plr) {
+        string key = PersistentKey(plr);
+        if (!string.IsNullOrEmpty(key))
+            _gear.Remove(key);
+    }
+
+    static string PersistentKey(ScavPlayer plr) {
+        if (plr == null || (Net.IsRunningSteam ? plr.SteamId == 0 : string.IsNullOrEmpty(plr.playerName)))
+            return null;
+        try {
+            return plr.GetPersistentId();
+        } catch (Exception e) {
+            log.warn($"PlayerCheckpoint.PersistentKey {plr}: {e.Message}");
+            return null;
+        }
     }
 
     // in a slot, on a limb, or inside a bag counts. sitting on the body root does not, the spawn pass tries again.
@@ -606,25 +714,82 @@ public static class PlayerCheckpoint {
         return parent.GetComponent<Container>() != null;
     }
 
-    static bool Reclaim(Body body, List<Item> list) {
+    static bool Reclaim(Body body, List<Item> list, string ownerKey) {
         if (body == null || list == null)
             return false;
         int moved = 0;
-        for (int i = 0; i < list.Count; i++) {
+        int foreign = 0;
+        // walk backwards so a reference that outlived its owner can be dropped here.
+        for (int i = list.Count - 1; i >= 0; i--) {
             Item item = list[i];
-            if (item == null || Seated(item, body))
+            if (item == null) {
+                list.RemoveAt(i);
                 continue;
+            }
+            Body owner = OwnerBody(item);
+            if (GearOwner.IsForeign(owner != null, owner == body, OwnerKey(owner), ownerKey)) {
+                // Reconnect, body rebuild or a reused player id can leave a gear
+                // reference pointing at somebody else's body. Never pull that gear
+                // onto this player: that is how a rejoin "stole" a teammate's bag.
+                if (foreign < 3)
+                    log.l($"[gear] skip {item.id} owned by {owner.name} (target={body.name})");
+                list.RemoveAt(i);
+                foreign++;
+                continue;
+            }
+            if (Seated(item, body) || (owner == null && item.transform.parent != null)) {
+                list.RemoveAt(i);
+                continue;
+            }
             try {
                 Transform before = item.transform.parent;
                 if (Seat(body, item) && item.transform.parent != before)
                     moved++;
+                list.RemoveAt(i); // A published, loose overflow item is immediately fair to pick up.
+                if (item.transform.parent == null)
+                    NetObjectRegistry.Server_EnsureItemIsNetworkRegistered(item.gameObject)?.WriteObjectIntoPacket();
             } catch (Exception e) {
                 log.error($"PlayerCheckpoint.Reclaim {item}\n{e}");
             }
         }
+        if (foreign > 0)
+            log.l($"load gear: dropped {foreign} reference(s) now held by another body");
         if (moved > 0 && log.verbose)
             log.l($"load gear back on {body} x{moved}");
         return moved > 0;
+    }
+
+    // The body that currently parents this item, if any. Body roots and bags all
+    // sit under the owning Body, so one walk covers slots, limbs and containers.
+    static Body OwnerBody(Item item) {
+        if (item == null)
+            return null;
+        for (Transform t = item.transform.parent; t != null; t = t.parent) {
+            if (t.TryGetComponent(out Body body))
+                return body;
+        }
+        return null;
+    }
+
+    // Persistent id of the player whose body this is, or null when it cannot be
+    // resolved (no NetBody / no player yet). Used only to compare owners, never as
+    // the source of truth for what to reclaim.
+    static string OwnerKey(Body body) {
+        if (body == null)
+            return null;
+        return body.TryGetNetBody(out NetBody nb) && nb.plr != null &&
+            ReferenceEquals(nb.plr.body, body) ? PersistentKey(nb.plr) : null;
+    }
+
+    static int FreeSlots(Body body) {
+        if (body == null || body.slots == null)
+            return 0;
+        int free = 0;
+        for (int i = 0; i < body.slots.Length; i++) {
+            if (!body.HoldingItem(i))
+                free++;
+        }
+        return free;
     }
 
     // A body-root parent has no wire representation (it is published as ground).
@@ -639,7 +804,7 @@ public static class PlayerCheckpoint {
         item.transform.SetParent(null);
         item.transform.position = body.transform.position;
         HeldSeat.Release(item);
-        log.warn($"LOAD: no inventory seat for {item.id}; retained as a world item");
+        log.warn($"LOAD: no inventory seat for {item.id}; retained as a world item (freeSlots={FreeSlots(body)} onlyHoldInHands={item.Stats != null && item.Stats.onlyHoldInHands})");
         return false;
     }
 

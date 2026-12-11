@@ -1,6 +1,8 @@
 
 using CasualtiesTogetherUtils;
+using BepInEx.Configuration;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -24,17 +26,16 @@ public static class Lang {
 
     };
 
-    internal static Dictionary<string, Dictionary<string, string>> dict = new Dictionary<string, Dictionary<string, string>> {
+    internal static Dictionary<string, Dictionary<string, string>> dict = new(StringComparer.OrdinalIgnoreCase) {
         ["EN"] = EN,
     };
+    static readonly Dictionary<string, Dictionary<string, string>> external = new(StringComparer.OrdinalIgnoreCase);
+    static ConfigEntry<string> modLocale;
 
     static HashSet<string> failed = new();
 
-
     internal static string GetEN(string key) {
-        if (EN.TryGetValue(key, out var value))
-            return value;
-        return null;
+        return EN.TryGetValue(key, out var value) ? value : null;
     }
 
     // A custom game language (for example the wiki Chinese pack) is loaded
@@ -54,7 +55,11 @@ public static class Lang {
     public static string Get(in string key, in bool allow_null_result = false) {
 
         string result = null;
-        var locale = Locale.currentLangName ?? "EN";
+        string gameLocale = NormalizeLocale(Locale.currentLangName ?? "EN");
+        string configured = modLocale?.Value?.Trim();
+        string locale = string.IsNullOrEmpty(configured) ? gameLocale : NormalizeLocale(configured);
+        if (external.TryGetValue(locale, out var overrides) && overrides.TryGetValue(key, out var localized))
+            return localized;
 
         if (dict.TryGetValue(locale, out var lang)) {
             if (lang.TryGetValue(key, out result) && String.IsNullOrEmpty(result))
@@ -64,37 +69,29 @@ public static class Lang {
                 result = null;
         }
 
-        var nkey = LocalPrefixTag + key;
-        if (Locale.currentLang != null) {
-            if (Locale.currentLang.other.TryGetValue(nkey, out var v) && !String.IsNullOrEmpty(v)) {
-                return v;
-            } else {
-                if (result != null) {
-                    return result;
-                }
-                if (!failed.Contains(nkey)) {
-                    failed.Add(nkey);
-                    var en = GetEN(nkey);
-                    if (String.IsNullOrEmpty(en)) {
-                        if (!allow_null_result)
-                            log.error($"Lang: Failed to get {locale} translation for \"{nkey}\"");
-                    } else {
-                        log.error($"Lang: Failed to get {locale} translation for \"{nkey}\" -> OG: \"{en}\"");
-                    }
-                }
-            }
-        }
+        string gameKey = LocalPrefixTag + key;
+        if (StringComparer.OrdinalIgnoreCase.Equals(locale, gameLocale) && Locale.currentLang?.other != null &&
+            Locale.currentLang.other.TryGetValue(gameKey, out var fromGame) && !string.IsNullOrEmpty(fromGame))
+            return fromGame;
+        if (result != null)
+            return result;
+        if (EN.TryGetValue(key, out var english) && !string.IsNullOrEmpty(english))
+            return english;
+        if (allow_null_result)
+            return null;
+        if (failed.Add(gameKey))
+            log.error($"Lang: Failed to get {locale} translation for \"{gameKey}\"");
+        return "ERROR_NO_LOCALE_" + locale + "_" + gameKey;
+    }
 
-
-        if (result == null) {
-            if (EN.TryGetValue(key, out result) && !String.IsNullOrEmpty(result))
-                return result;
-            if (!allow_null_result) {
-                result = "ERROR_NO_LOCALE_" + locale + "_" + nkey; 
-            }
-        }
-
-        return result;
+    static string NormalizeLocale(string name) {
+        if (string.Equals(name, "ko", StringComparison.OrdinalIgnoreCase))
+            return "ko-KR";
+        if (string.Equals(name, "ru", StringComparison.OrdinalIgnoreCase))
+            return "ru-RU";
+        if (string.Equals(name, "zh-hant", StringComparison.OrdinalIgnoreCase))
+            return "zh-TW";
+        return name;
     }
     public static bool TryGet(in string key, out string text) {
         text = Get(key,true);
@@ -266,7 +263,7 @@ public static class Lang {
                         using var reader = new StreamReader(stream); 
                         var jsonData = reader.ReadToEnd();
 
-                        var parsed = JsonConvert.DeserializeObject<Dictionary<string, string>>(jsonData).ToDictionary(a => a.Key.TrimStart(LocalPrefixTag), b => b.Value);
+                        var parsed = DecodeLocale(jsonData);
 
 
                         Lang.dict[localeName] = parsed;
@@ -283,9 +280,46 @@ public static class Lang {
                 }
             }
 
+            modLocale = Plugin.main.Config.Bind("Localization", "ModLocale", "",
+                "Together language for menus and messages. Leave blank to follow the game, or set a locale such as ko-KR, ru-RU or zh-TW.");
+            LoadExternalLocales();
             LoadedLocale = true;
         } catch (Exception e) { log.error("Lang.InternalLoadLocale: " + e.ToString()); }
 
+    }
+
+    static Dictionary<string, string> DecodeLocale(string json) {
+        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var property in JObject.Parse(json).Properties()) {
+            if (property.Value.Type != JTokenType.String)
+                continue;
+            string key = property.Name.StartsWith(LocalPrefixTag, StringComparison.Ordinal)
+                ? property.Name.Substring(LocalPrefixTag.Length)
+                : property.Name;
+            string value = (string)property.Value;
+            if (key.Length != 0 && !string.IsNullOrWhiteSpace(value))
+                entries[key] = value;
+        }
+        return entries;
+    }
+
+    static void LoadExternalLocales() {
+        string directory = Path.Combine(CoopModAssets.ExternalAssetsDirectory, "locale");
+        if (!Directory.Exists(directory))
+            return;
+
+        foreach (string path in Directory.GetFiles(directory, "*.json").OrderBy(p => p, StringComparer.Ordinal)) {
+            string locale = NormalizeLocale(Path.GetFileNameWithoutExtension(path));
+            try {
+                var parsed = DecodeLocale(File.ReadAllText(path));
+                if (!external.TryGetValue(locale, out var overrides))
+                    external[locale] = overrides = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var entry in parsed)
+                    overrides[entry.Key] = entry.Value;
+            } catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) {
+                log.warn($"Failed to load external locale '{path}': {e.Message}");
+            }
+        }
     }
 
 

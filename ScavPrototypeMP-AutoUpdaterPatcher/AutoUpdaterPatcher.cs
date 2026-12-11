@@ -40,11 +40,14 @@ namespace autoupdater_patcher {
             String.Join(Path.DirectorySeparatorChar.ToString(), Environment.CurrentDirectory, "BepInEx", "plugins", "Unity.Netcode.Runtime.dll"),
             String.Join(Path.DirectorySeparatorChar.ToString(), Environment.CurrentDirectory, "BepInEx", "plugins", "Unity.Networking.Transport.dll"),
         };
-        public static readonly HashSet<string> FileExceptions = new HashSet<string>
+        public static readonly HashSet<string> FileExceptions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             typeof(AutoUpdaterPatcher).Assembly.Location,
+            Path.Combine(UnpackDirectory, "BepInEx", "plugins", "Together", "Dedicated", "settings.json"),
         };
         public static void Patch(AssemblyDefinition assembly) {
+            var args = Environment.GetCommandLineArgs();
+            if (args.Contains("--mp-dedicated") || args.Contains("--mp-startserver") || args.Contains("--mp-setserver")) return;
 
             //autoupdater_patcher
             //CT_AutoUpdateApplier

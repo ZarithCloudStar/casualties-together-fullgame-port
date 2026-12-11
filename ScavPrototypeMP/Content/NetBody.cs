@@ -305,7 +305,10 @@ public static readonly List<NetBody> all_instances = new();
 public static IReadOnlyDictionary<knetid, NetBody> NetIdToNetBody => _PRIV_NetIdToNetBody;
 private static readonly Dictionary<knetid, NetBody> _PRIV_NetIdToNetBody = new();
 void OnEnable() => all_instances.Add(this);
-void OnDisable() => all_instances.Remove(this);
+void OnDisable() {
+EndPiggybackLinks();
+all_instances.Remove(this);
+}
 
 #endregion
 
@@ -513,6 +516,10 @@ protected void OnDeath() {
 ServerMain._ded_server_switch_counter = 0;
 
 try {
+if (Net.IsServer && carryFollow?.RiderCanContinue == false)
+StopPiggyback(false, keepPose: true);
+ReleaseCarriedPerson(false);
+
 if (plr != null) {
 ServerMain.OnPlayerDeath(plr);
 if (Net.IsServer)
@@ -537,7 +544,7 @@ timeOfDeath = Time.unscaledTimeAsDouble;
 }
 protected void OnSleep() {
 
-if (Multiplayer.rules.DisableSleep) {
+if (!TrustPermissions.SleepAllowed(plr)) {
 return;
 }
 
@@ -703,7 +710,7 @@ protected void LateUpdate() {
 HugSession.TickArms();
 
 // consoleScript noclip writes carrier transform in Update - after FixedUpdate pin.
-if (piggybacking_on != null && body != null) {
+if (carryFollow != null) {
 HandlePiggybackUpdate();
 }
 
@@ -947,6 +954,7 @@ PlayerCamera.main.shaker.Shake(num);
 
 
 void OnDestroy() {
+EndPiggybackLinks();
 // deferred Destroy can run after a species-swap replacement already owns the same
 // syncBody id - only unregister / tear down LES if this instance still owns it.
 SyncBody sb = syncBody;
@@ -1140,16 +1148,6 @@ plr.characterSelected = sb.characterSelected.Value;
 var nb = sb.nb;
 
 nb.SetPlayer(plr);
-#if FULLGAME
-// Vanilla's amputee setup runs only on PlayerCamera.main.body.
-// A fresh server mirror needs the same starting limbs before any
-// health packet is sent. Subsequent save restoration wins as usual.
-if (Net.IsServer && !plr.IsLocal && WorldGeneration.GetRunSettingBool("amputee")) {
-foreach (int root in new[] { 3, 6, 9, 12 })
-nb.body.limbs[root].AttachProsthetic(Item.PegLimbInfo(), isLoad: true);
-}
-#endif
-
 if (Net.IsServer && had_sb && !PortSpeciesSwap.Rebuilding) {
 var pid = plr.GetPersistentId();
 
@@ -1524,7 +1522,7 @@ body.ResetMind();
 }
 }
 }
-if (!Multiplayer.rules.DisableSleep) {
+if (TrustPermissions.SleepAllowed(plr)) {
 if (body.sleeping && !last_sleep) {
 OnSleep();
 // solo-sleep energy bonus ramps from this timestamp (skipped while everyone sleeps)
@@ -1550,7 +1548,7 @@ void UpdateBodySleepShare() {
 if (!Net.IsRunning) return;
 // energy now trends via median sleepCycleSpeed mult; only track nearby sleepers for later sleep-quality hooks
 NearBodiesDistanceIs5 = false;
-if (Multiplayer.rules.DisableSleep || !body.alive || !body.sleeping || NearBodies.Count == 0) {
+if (!TrustPermissions.SleepAllowed(plr) || !body.alive || !body.sleeping || NearBodies.Count == 0) {
 return;
 }
 foreach (NetBody onb in NearBodies) {
@@ -1644,7 +1642,7 @@ private bool prev_useiteminhand = false;
 
 void FixedUpdate() {
 
-HandlePiggybackUpdate();
+HandlePiggybackUpdate(refreshContacts: true);
 
 
 if (Net.IsRunning) {
@@ -1823,6 +1821,33 @@ public NetBody carrying_person = null;
 // stale client sync still has the ground position until the pickup packet lands
 public float piggybackStartedUnscaled;
 bool carryPoseAligned;
+PiggybackFollow carryFollow;
+
+[CTPostInit]
+static void RegisterPiggybackCleanup() {
+Multiplayer.OnSceneChangeOrWorldStartGenerate += () => {
+foreach (NetBody nb in all_instances) {
+if (nb != null)
+nb.EndPiggybackLinks();
+}
+};
+ScavPlayer.OnPlayerLeft += player => {
+if (player.body != null && player.body.TryGetComponent(out NetBody nb))
+nb.EndPiggybackLinks(notifyRider: Net.IsServer);
+};
+}
+
+void EndPiggybackLinks(bool notifyRider = false) {
+StopPiggyback(true, keepPose: true);
+ReleaseCarriedPerson(!notifyRider);
+}
+
+void ReleaseCarriedPerson(bool isinternal) {
+NetBody rider = carrying_person;
+carrying_person = null;
+if (!ReferenceEquals(rider, null) && ReferenceEquals(rider.piggybacking_on, this))
+rider.StopPiggyback(isinternal, keepPose: true);
+}
 
 // charType: 0 experiment, 1 milky, 2 dune - milky sits lower half while carried
 public bool WantsMilkyCarrySit() {
@@ -1927,77 +1952,99 @@ return;
 ClearSitAnims(b);
 }
 
-// called from FixedUpdate; also LateUpdate so we follow noclip (moves carrier in Update).
-void HandlePiggybackUpdate() {
+static bool PiggybackWorldActive() =>
+Net.IsRunning && Util.IsWorldGenerated() && !ClientMain.IsInTemporaryWorldPause();
 
-if (carrying_person != null) {
-body.idleTime = 0f; // disable idle animations
+bool CanCarryHere() =>
+isActiveAndEnabled && body != null && body.isActiveAndEnabled && body.conscious &&
+PiggybackFollow.HasRig(body);
 
-if (Net.IsServer) {
-if (!IsPiggybackable()) {  // drop the carried person cuz i ragdolled
-carrying_person.StopPiggyback();
+bool HasPiggybackAnchor(NetBody carrier) =>
+carryFollow != null && isActiveAndEnabled && body != null && body.isActiveAndEnabled &&
+PiggybackFollow.HasRig(body) && carrier != null && carrier.CanCarryHere() &&
+ReferenceEquals(carrier.carrying_person, this) && carrier.IsPiggybackable() &&
+carryFollow.Matches(body, carrier.body) && (!Net.IsServer || carryFollow.RiderCanContinue);
+
+internal void MatchPiggybackRootVelocity() {
+if (carryFollow != null && PiggybackWorldActive() && HasPiggybackAnchor(piggybacking_on))
+carryFollow.MatchVelocity();
 }
-}
-}
 
-if (piggybacking_on != null) {
-body.idleTime = 0f; // disable idle animations
+// LateUpdate also follows carrier motion written by Update, such as noclip.
+void HandlePiggybackUpdate(bool refreshContacts = false) {
+if (carryFollow == null && ReferenceEquals(piggybacking_on, null) && ReferenceEquals(carrying_person, null))
+return;
 
-body.Ragdoll();
-
-var targetbody = piggybacking_on.body;
-if (!piggybacking_on.IsPiggybackable()) { // if carrier ragdolled, cancel piggyback now
-StopPiggyback();
+if (body == null || !body.isActiveAndEnabled || !PiggybackWorldActive()) {
+EndPiggybackLinks();
 return;
 }
 
-body.ForceSwitchDir(targetbody.isRight);
+if (!ReferenceEquals(carrying_person, null)) {
+body.idleTime = 0f;
+if (!CanCarryHere() || !IsPiggybackable())
+ReleaseCarriedPerson(false);
+}
 
-var targettorsorb = targetbody.limbs[(int)Body.LimbNum.UpTorso].rb;
-var torsorb = body.limbs[(int)Body.LimbNum.UpTorso].rb;
+if (carryFollow == null && ReferenceEquals(piggybacking_on, null))
+return;
+
+NetBody carrier = piggybacking_on;
+if (!HasPiggybackAnchor(carrier)) {
+StopPiggyback(false, keepPose: true);
+return;
+}
+
+body.idleTime = 0f;
+if (Net.IsServer)
+carryFollow.ObserveRider();
+body.Ragdoll();
+if (refreshContacts)
+carryFollow.UpdateContacts();
+
+Body targetbody = carrier.body;
+body.ForceSwitchDir(targetbody.isRight);
+Rigidbody2D torsorb = PiggybackFollow.Chest(body);
+Rigidbody2D targettorsorb = PiggybackFollow.Chest(targetbody);
 
 float side = (body.isRight ? 1f : (-1f));
-var standupamount = Vector2.up * (1 - piggybacking_on.body.crouchAmount);
+var standupamount = Vector2.up * (1 - targetbody.crouchAmount);
 Vector2 target_uppertorso_pos = targettorsorb.position + standupamount + (Vector2.left * side);
 if (Physics2D.OverlapCircle(target_uppertorso_pos, 1, LayerMask.GetMask("Ground")) != null) {
-target_uppertorso_pos = Vector2.LerpUnclamped(piggybacking_on.pos + standupamount, target_uppertorso_pos, 0.1f);
+target_uppertorso_pos = Vector2.LerpUnclamped(carrier.pos + standupamount, target_uppertorso_pos, 0.1f);
 }
-body.crouchAmount = piggybacking_on.body.crouchAmount;
+body.crouchAmount = targetbody.crouchAmount;
 
+Vector2 chestDelta = target_uppertorso_pos - torsorb.position;
 if (body.alive) {
-// alive: shift the whole pose onto the back and lerp limb velocity toward the carrier.
-// that is the old piggyback. only a dead body stays loose.
-SetBodyPosition(target_uppertorso_pos);
+// Shift the attached pose onto the back while keeping each limb simulated.
 Vector2 carrierVel = targetbody.rb.velocity;
 foreach (Limb item in body.limbs) {
-if (item == null || item.rb == null) {
+if (!PiggybackFollow.IsAttached(body, item)) {
 continue;
 }
+item.rb.position += chestDelta;
 item.rb.velocity = Vector2.Lerp(item.rb.velocity, carrierVel, 0.2f);
 }
 torsorb.velocity = carrierVel;
-Limb upperLimb = body.GetUpperTorso();
-Rigidbody2D upper = upperLimb != null && upperLimb.rb != null ? upperLimb.rb : torsorb;
-upper.velocity = carrierVel;
 Limb head = body.GetHead();
-if (head != null && head.rb != null) {
+if (PiggybackFollow.IsAttached(body, head)) {
 head.rb.velocity = carrierVel;
 }
 torsorb.rotation = targettorsorb.rotation;
 torsorb.angularVelocity = targettorsorb.angularVelocity;
 Limb carrierLower = targetbody.GetLowerTorso();
-if (carrierLower != null && carrierLower.rb != null && Mathf.DeltaAngle(carrierLower.rb.rotation, upper.rotation) > 10f) {
-upper.rotation = Mathf.MoveTowardsAngle(upper.rotation, carrierLower.rb.rotation, Time.fixedDeltaTime * 100f);
+if (PiggybackFollow.IsAttached(targetbody, carrierLower) && Mathf.DeltaAngle(carrierLower.rb.rotation, torsorb.rotation) > 10f) {
+torsorb.rotation = Mathf.MoveTowardsAngle(torsorb.rotation, carrierLower.rb.rotation, Time.fixedDeltaTime * 100f);
 }
 } else {
 // dead stays a loose pile. turn it upright once, then only the chest is driven.
-Vector2 chestDelta = target_uppertorso_pos - torsorb.position;
 float upright = Mathf.DeltaAngle(torsorb.rotation, targettorsorb.rotation);
 bool turnUpright = !carryPoseAligned && Mathf.Abs(upright) > 8f;
 Quaternion turn = Quaternion.Euler(0f, 0f, upright);
 Vector2 pivot = torsorb.position;
 foreach (Limb item in body.limbs) {
-if (item == null || item.rb == null) {
+if (!PiggybackFollow.IsAttached(body, item)) {
 continue;
 }
 Vector2 p = item.rb.position;
@@ -2015,8 +2062,7 @@ torsorb.angularVelocity = targettorsorb.angularVelocity;
 torsorb.MoveRotation(targettorsorb.rotation);
 }
 
-}
-
+carryFollow.MoveRoot(target_uppertorso_pos);
 }
 
 
@@ -2036,17 +2082,16 @@ return carrying_person != null;
 }
 
 public bool CanPiggyback(NetBody target, bool check_distance = false, bool force = false) {
-if (this == target) {
-return false;
-}
-
-if (piggybacking_on == target || body == null || target.body == null) {
+if (target == null || this == target || piggybacking_on == target || !PiggybackWorldActive() ||
+!isActiveAndEnabled || body == null || !body.isActiveAndEnabled ||
+!PiggybackFollow.HasRig(body) || !target.CanCarryHere()) {
 return false;
 }
 if (target.carrying_person != null) {
 return false;
 }
-if (!(force || target.IsPiggybackable())) {
+// A forced replica can arrive before the carrier's standing or stack update.
+if (!target.IsPiggybackable()) {
 return false;
 }
 
@@ -2059,6 +2104,12 @@ if (down + up + 1 > Multiplayer.rules.PiggybackMaxStack) {
 #if !RELEASE
 log.warn("CanPiggyback: Piggyback stack max");
 #endif
+return false;
+}
+NetBody ancestor = target;
+for (int i = 0; i < down; i++) {
+ancestor = ancestor.piggybacking_on;
+if (ancestor == this)
 return false;
 }
 }
@@ -2100,6 +2151,7 @@ if (log.verbose) log.l($"{this} Started piggybacking {target}");
 
 piggybacking_on = target;
 target.carrying_person = this;
+carryFollow = new PiggybackFollow(body, target.body);
 piggybackStartedUnscaled = Time.unscaledTime;
 
 // play climbing sound effect, maybe backpack is good enough
@@ -2107,7 +2159,7 @@ piggybackStartedUnscaled = Time.unscaledTime;
 Sound.Play("backpack" + UnityEngine.Random.Range(1, 3), target.carrying_person.body.transform.position, twoDimensional: false, pitchShift: false, target.carrying_person.body.transform, 1f, UnityEngine.Random.Range(0.8f, 1.2f));
 
 target.body.rb.velocity = Vector2.Lerp(target.body.rb.velocity, body.rb.velocity, 0.5f);
-HandlePiggybackUpdate();
+HandlePiggybackUpdate(refreshContacts: true);
 
 if (IsPlayer) {
 
@@ -2117,7 +2169,6 @@ ClientMain.Client_SendCharacterSyncPacket();
 
 if (Net.IsServer) {
 if (!IsBodyLocal()) {
-body.SetVelocity(Vector2.zero);
 Server_RemindPlayersCurrentState();
 }
 } else {
@@ -2132,28 +2183,29 @@ return false;
 public bool StopPiggyback(bool isinternal = false) => StopPiggyback(isinternal, keepPose: false);
 
 internal bool StopPiggyback(bool isinternal, bool keepPose) {
-if (body != null && piggybacking_on != null) {
+NetBody carrier = piggybacking_on;
+PiggybackFollow follow = carryFollow;
+if (ReferenceEquals(carrier, null) && follow == null)
+return false;
 
-if (log.verbose) log.l($"{this} Stopped piggybacking {piggybacking_on}");
-
-
-
-var carrier = piggybacking_on;
+if (log.verbose) log.l($"{this} Stopped piggybacking {carrier}");
+carryFollow = null;
 carryPoseAligned = false;
-piggybacking_on.carrying_person = null;
 piggybacking_on = null;
+if (!ReferenceEquals(carrier, null) && ReferenceEquals(carrier.carrying_person, this))
+carrier.carrying_person = null;
+follow?.Restore();
 
-if (!keepPose) {
+if (!keepPose && body != null && body.conscious && body.hasLegs && PiggybackFollow.HasRig(body)) {
 body.ForceStand();
 
 // teleport to the carriers position, to not clip into walls
-if (carrier) {
+if (body.standing && carrier != null && carrier.body != null) {
 SetBodyPosition(carrier.body.transform.position);
 }
 }
 
-if (IsPlayer) {
-if (!isinternal) {
+if (IsPlayer && !isinternal && Net.IsRunning && body != null && syncBody != null) {
 if (IsBodyLocal()) {
 Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_RequestStopCarryPiggyback);
 }
@@ -2164,11 +2216,8 @@ Server_RemindPlayersCurrentState(true);
 }
 SetNetIgnoreTime(0.1f);
 }
-}
 
 return true;
-}
-return false;
 }
 
 
@@ -2198,7 +2247,7 @@ static float PUSH_STAMINA_USE_MULTIPLIER = 1;
 double lastPushTime;
 public void Push(NetBody victim) {
 
-if (!CanPush(victim)) {
+if (!CanPush(victim) || !TrustPermissions.Permit(plr, victim.plr, ConsentAction.Push)) {
 return;
 }
 {
@@ -2314,7 +2363,7 @@ Net.Server_SendToClients(reliable ? DeliveryMethod.ReliableOrdered : DeliveryMet
 }
 
 // hug sits with push. ask, they accept, then a short pull-together and a small mood bump.
-static class HugSession {
+internal static class HugSession {
 const float AcceptDistance = 5f;
 const float VisualDistance = 6f;
 const float DurationSeconds = 3f;
@@ -2325,8 +2374,13 @@ const float MoodRampStart = 0.7f;
 const float MoodRampFloor = 0.01f;
 
 static readonly Dictionary<ushort, double> MoodReadyAt = new Dictionary<ushort, double>();
-static readonly Dictionary<ushort, ushort> PendingFrom = new Dictionary<ushort, ushort>();
+static readonly Dictionary<ScavPlayer, ScavPlayer> PendingFrom = new();
 static readonly List<Pose> Poses = new List<Pose>();
+
+internal static void Forget(ushort player) {
+MoodReadyAt.Remove(player);
+PlayerSessionState.ForgetPrompts(PendingFrom, player);
+}
 static int _velocityFrame = -1;
 static int _armFrame = -1;
 
@@ -2387,7 +2441,8 @@ if (!from.ServerPlayerState.Cooldown("hug", RequestCooldown)) {
 from.Server_DoAlertSingle("<key:hug_soon>");
 return;
 }
-if (!Huggable(from.body) || !Huggable(target.body) || Tied(from.netBody, target.netBody)) {
+if (!TrustPermissions.Permit(from, target, ConsentAction.Hug) ||
+    !Huggable(from.body) || !Huggable(target.body) || Tied(from.netBody, target.netBody)) {
 return;
 }
 if (!Near(from.body, target.body, AcceptDistance)) {
@@ -2398,17 +2453,22 @@ if (InPose(from.body) || InPose(target.body)) {
 from.Server_DoAlertSingle("<key:hug_busy>");
 return;
 }
-ushort targetId = target.playerId.id;
-PendingFrom[targetId] = from.playerId.id;
-ServerMain.PromptPlayer(target, "HUG", "<body:" + from.netBody.netId.ToString() + ">", "<key:plrint_hug_ask>", (answer) => {
-if (!PendingFrom.TryGetValue(targetId, out ushort stillFrom) || stillFrom != from.playerId.id) {
+if (TrustPermissions.ChoiceFor(from, target, ConsentAction.Hug) == ConsentChoice.Always) {
+Start(from, target);
 return;
 }
-PendingFrom.Remove(targetId);
+PendingFrom[target] = from;
+ServerMain.PromptPlayer(target, "HUG", "<body:" + from.netBody.netId.ToString() + ">", "<key:plrint_hug_ask>", (answer) => {
+if (target == null || from == null || !PendingFrom.TryGetValue(target, out var stillFrom) ||
+!ReferenceEquals(stillFrom, from)) {
+return;
+}
+PendingFrom.Remove(target);
 if (answer != 0) {
 from.Server_DoAlertSingle("<bodyc:" + target.netBody.netId.ToString() + "> <key:declined>.");
 return;
 }
+if (TrustPermissions.Permit(from, target, ConsentAction.Hug))
 Start(from, target);
 });
 }
@@ -2630,7 +2690,7 @@ limb.transform.position = new Vector3(next.x, next.y, limb.transform.position.z)
 }
 
 // dune player "Feed on" / K / auto-hunger -> consent (skipped if uncon), traderbite damage + eatFlesh + +35 hunger
-static class DuneBiteSession {
+internal static class DuneBiteSession {
 const float AskDistance = 5f;
 const float HealthPanelRangeMult = 2f;
 const float RequestCooldown = 0.1f;
@@ -2645,7 +2705,9 @@ static readonly string[] BiteLines = {
 "Fri-end tas-ty....",
 };
 
-static readonly Dictionary<ushort, ushort> PendingFrom = new Dictionary<ushort, ushort>();
+static readonly Dictionary<ScavPlayer, ScavPlayer> PendingFrom = new();
+
+internal static void Forget(ushort player) => PlayerSessionState.ForgetPrompts(PendingFrom, player);
 
 [CTPostInit]
 static void Init() {
@@ -2692,6 +2754,7 @@ public static void Request(NetBody self, NetBody other) {
 if (self == null || other == null || self.plr == null || other.plr == null || self == other) {
 return;
 }
+if (!TrustPermissions.Permit(self.plr, other.plr, ConsentAction.Bite)) return;
 if (!IsDune(self.body) || !Biteable(other.body)) {
 return;
 }
@@ -2716,6 +2779,7 @@ static void Ask(ScavPlayer from, ScavPlayer target, bool seenUnconscious = false
 if (!Net.IsServer || from == null || target == null || from == target) {
 return;
 }
+if (!TrustPermissions.Permit(from, target, ConsentAction.Bite)) return;
 if (from.netBody == null || target.netBody == null || from.ServerPlayerState == null) {
 return;
 }
@@ -2731,21 +2795,24 @@ from.Server_DoAlertSingle("<key:interact_obstructed>");
 return;
 }
 // asleep / KO / low consciousness cannot consent - feed immediately
-if (seenUnconscious || CannotConsent(target.body)) {
+var choice = TrustPermissions.ChoiceFor(from, target, ConsentAction.Bite);
+if (choice == ConsentChoice.Always || CannotConsent(target.body) ||
+    (choice == ConsentChoice.Existing && seenUnconscious)) {
 ApplyBite(from.netBody, target.netBody);
 return;
 }
-ushort targetId = target.playerId.id;
-PendingFrom[targetId] = from.playerId.id;
+PendingFrom[target] = from;
 // same prompt shell as give/hug; Yes/No via DUNE_BITE id
 ServerMain.PromptPlayer(target, "DUNE_BITE",
 "<body:" + from.netBody.netId.ToString() + ">",
 "<key:plrint_bite_ask>",
 (answer) => {
-if (!PendingFrom.TryGetValue(targetId, out ushort stillFrom) || stillFrom != from.playerId.id) {
+if (target == null || from == null || !PendingFrom.TryGetValue(target, out var stillFrom) ||
+!ReferenceEquals(stillFrom, from)) {
 return;
 }
-PendingFrom.Remove(targetId);
+PendingFrom.Remove(target);
+if (!TrustPermissions.Permit(from, target, ConsentAction.Bite)) return;
 // victim may have gone KO after the prompt was sent
 if (CannotConsent(target.body)) {
 if (!IsDune(from.body) || !Biteable(target.body) || !Near(from.body, target.body, AskDistance * 1.4f)) {
@@ -2792,7 +2859,7 @@ foreach (ScavPlayer other in ScavPlayer.AllLivingPlayers) {
 if (other == null || other == dunePlr || other.netBody == null || other.body == null) {
 continue;
 }
-if (!Biteable(other.body)) {
+if (!Biteable(other.body) || !TrustPermissions.Permit(dunePlr, other, ConsentAction.Bite, alert: false)) {
 continue;
 }
 float distSqr = ((Vector2)other.body.transform.position - dunePos).sqrMagnitude;
@@ -2811,6 +2878,7 @@ static void ApplyBite(NetBody dune, NetBody victim) {
 if (dune == null || victim == null || dune.body == null || victim.body == null) {
 return;
 }
+if (!TrustPermissions.Permit(dune.plr, victim.plr, ConsentAction.Bite, alert: false)) return;
 Body bitten = victim.body;
 #if FULLGAME
 if (JoinSpawnProtection.BlocksDamage(bitten)) return;

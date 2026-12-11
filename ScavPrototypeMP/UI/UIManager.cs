@@ -36,7 +36,8 @@ public static void Postfix(AdaptiveButton __instance, ref bool __result) {
 if (Con.IsConsoleOpen()) {
 __result = true;
 }
-if (UIMainMenu.IsOpen() || ReturnToSingleplayerUI.IsOpen || HostTransferUI.IsModalOpen) {
+if (UIMainMenu.IsOpen() || ReturnToSingleplayerUI.IsOpen || HostTransferUI.IsModalOpen ||
+    SkinCatalogBrowser.IsOpen) {
 __result = true;
 }
 }
@@ -511,6 +512,9 @@ log.error("Skin menu button align: " + alignEx);
 }
 
 
+#if FULLGAME
+MenuBigpackHotspot.Ensure();
+#endif
 main.SendMessage("UIManager_OnMainMenuLoad", SendMessageOptions.DontRequireReceiver);
 
 }

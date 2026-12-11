@@ -8,6 +8,27 @@ KNOWN ISSUES:
  
 
 
+
+ --- 5.5.6-cu-port-bugfix2-togetherbugfix --- 06.12.2026 --- 重连物品归属 / 远程跳跃异常 / 芯片站点深度 ---
+- 重连物品归属
+	PlayerCheckpoint 的待回收装备改为按持久 ID（Steam ID / 无 Steam 时名字）记录，重连换 playerId 不再丢失、复用旧 playerId 也不再继承别人的列表。
+	回收前按持久 ID 判定归属：无主、挂在本人的身体（含重连后本人旧身体残留）才回收；属于其他玩家的引用直接丢弃并记日志，不再把队友的背包/物品拉到自己身上。
+	根因：LES 的 RemovePlayer 会立即回收 NetPlayer id（第三方库），断连即回池；_gear 原先按 playerId 记列表，断连重连换 id 后旧列表滞留原 id，被下一位拿到同 id 的玩家继承并回收（weeds 的 48 件被重连的向家触发），落在其出生点。
+	详见 BUGFIX-GEAR-OWNERSHIP-16.md。
+- 载入诊断
+	body-only 载入记录 items / freeSlots(前->后)/槽位数；落座失败时记录空闲槽数与 onlyHoldInHands，便于下一轮定位“no inventory seat”批量落地。
+- 远程跳跃异常
+	WorldGeneration.RandomStepSound 在 footstepDict 缺少键时回退到可用步声组（原版 Body.FootStep 在 standingOn 为空时固定请求不存在的 "Cocrete"）。
+	修复客机 CLIENT_PlayerJumpRelay 每次报 KeyNotFoundException（单份客机日志 1819 次），以及主机 SERVER_PlayerJump 的 SUS 报错；远程跳跃不再在 rb.velocity 之前中断。
+- 芯片站点深度
+	新增 TogetherChipSite 通道：主机把 WorldPlaceChip 生成的芯片位置下发，客机在雇佣兵局用主机值设置深度计芯片标记，并记录两端位置与深度。
+- 玩家会话状态
+	LiteEntitySystem 回收 playerId 前先按玩家对象清空 CraftCommit、MoveCommit、FallCatch、摸头、扔队友、MP3 等 per-player 表；重连或复用 id 不再继承上一个玩家的状态，装备表继续按持久 ID 回收。
+- 开局挑战
+	层级 0 的 mindwiped / zeroskills / blind / amputee 现在也会应用到主机的远端玩家镜像和客机自己的本地身体；客机在收到主机 run settings 前不会先用本地默认值锁定。
+- 维生舱泵
+	泵的 PumpLoop 改为只在主机运行；客机不再自己跑一份随机相位的泵，只接收主机同步的流体区块，避免主机/客机液体状态不一致。
+
  --- 5.5.4-cu-port-bugfix8-nogce --- 29.11.2026 --- 回退分支：无 GCE 适配 ---
 - 回退
 	同 bugfix8-gce6：以 5.5.4-cu-port-bugfix7 为基线，移除 5.5.5 上游同步，保留低帧率物体写回、密码行 UI 修复、无腿布娃娃修复。

@@ -65,11 +65,13 @@ internal static class LateJoinSpawnRegression {
             Multiplayer.rules.SpawnOnPlayer = true;
             Multiplayer.rules.LateJoinSpectate = false;
             Multiplayer.rules.SavePlayerPosition = true;
+            TogetherBugfixRegression.ConfigureStart(PreRunScript.instance);
             PreRunScript.instance.StartRun();
         }
         if (running || !Util.IsWorldGenerated() || ScavPlayer.LocalPlayer?.body == null) return;
         running = true;
-        if (Layer10) Util.StartCoroutine(Safe(Net.IsServer ? Layer10Server() : Layer10Client()));
+        if (TogetherBugfixRegression.ChipTest) Util.StartCoroutine(Safe(Net.IsServer ? TogetherBugfixRegression.ChipServer() : TogetherBugfixRegression.ChipClient(Phase)));
+        else if (Layer10) Util.StartCoroutine(Safe(Net.IsServer ? Layer10Server() : Layer10Client()));
         else Util.StartCoroutine(Safe(Net.IsServer ? Server() : Client()));
     }
     static IEnumerator Safe(IEnumerator routine) {
@@ -190,6 +192,8 @@ internal static class LateJoinSpawnRegression {
         initialSpawn = Body_PlaceBody_MultiplayerPatch.SpawnLocation;
         var host = ScavPlayer.LocalPlayer;
         var first = Guest();
+        TogetherBugfixRegression.CheckFresh(host);
+        TogetherBugfixRegression.CheckFresh(first);
         var room1 = new Vector2(0, initialSpawn.y - 90);
         Room(room1);
         host.Server_TeleportCharacter(room1);
@@ -198,13 +202,27 @@ internal static class LateJoinSpawnRegression {
         Sample("server", "initial", first, host);
         Check(Vector2.Distance(host.pos, initialSpawn) > 70, "party moved far below initial spawn");
         if (BlueprintXp) yield return ShareBlueprintXp(host, first);
+        if (TogetherBugfixRegression.Enabled) {
+            TogetherBugfixRegression.ProbeGearRollback(first);
+            TogetherBugfixRegression.PrepareJump(first.body, 0);
+        }
         Signal("party-descended");
+        if (TogetherBugfixRegression.Enabled) {
+            yield return TogetherBugfixRegression.VerifyJump(first.body);
+            yield return Wait("guest-jump-sent");
+            TogetherBugfixRegression.RelayHostJump(host);
+        }
         yield return Wait("initial.observed");
+        if (TogetherBugfixRegression.Enabled) {
+            TogetherBugfixRegression.SetSavedProgress(first);
+        }
+        SessionCleanupRegression.Arm(first);
         savedFriend = first.pos;
         File.WriteAllText(Path.Combine(Folder, "saved-friend.json"), JsonConvert.SerializeObject(new[] { savedFriend.x, savedFriend.y }));
         Signal("initial.leave");
         yield return Disconnected();
         Check(ServerMain.Server_LastPlayerStates.Count > 0, "original FRIEND state retained on disconnect");
+        if (TogetherBugfixRegression.Enabled) TogetherBugfixRegression.RequireDiskRestore(first);
         if (BlueprintXp) {
             float before = host.body.skills.expINT;
             host.body.UseItem(SpawnBlueprint(host, BlueprintRecipe()));
@@ -216,6 +234,8 @@ internal static class LateJoinSpawnRegression {
         Signal("join-new");
         yield return Wait("new.observed");
         var newcomer = Guest();
+        SessionCleanupRegression.CheckReplacement(newcomer);
+        TogetherBugfixRegression.CheckFresh(newcomer);
         Sample("server", "new", newcomer, host);
         if (BlueprintXp) CheckInt(newcomer, 45f, "server backfills all three uses for new Dune");
         Check(newcomer.playerName == "FRIEND1" && newcomer.LateJoin, "new identity is a genuine late join");
@@ -224,7 +244,7 @@ internal static class LateJoinSpawnRegression {
         if (!Diagnosis) Check(!newcomer.ServerPlayerState.late_join_spawn_pending, "admission marker consumed after spawn");
         Signal("new.leave");
         yield return Disconnected();
-        if (Diagnosis) { Signal("host.done"); yield break; }
+        if (Diagnosis || SessionCleanupRegression.Only) { Signal("host.done"); yield break; }
         Multiplayer.rules.SpawnOnPlayer = false;
         Signal("join-off");
         yield return Wait("off.observed");
@@ -236,6 +256,7 @@ internal static class LateJoinSpawnRegression {
         Signal("join-saved");
         yield return Wait("saved.observed");
         var returning = Guest(); Sample("server", "saved", returning, host);
+        if (TogetherBugfixRegression.Enabled) TogetherBugfixRegression.CheckSaved(returning);
         if (BlueprintXp) CheckInt(returning, SavedGuestInt() + 45f, "server restores prior Dune XP and adds only the missed use");
         Check(returning.playerName == "FRIEND" && Vector2.Distance(returning.pos, savedFriend) <= 2 && Vector2.Distance(returning.pos, host.pos) > 40,
             $"saved position takes priority on server expected={savedFriend:F3} actual={returning.pos:F3}");
@@ -256,7 +277,12 @@ internal static class LateJoinSpawnRegression {
         if (BlueprintXp && Phase == "initial") yield return UseGuestBlueprint(local);
         if (BlueprintXp && (Phase == "new" || Phase == "saved")) yield return CheckBlueprintState(local);
         if (Phase == "initial") {
+            TogetherBugfixRegression.CheckFresh(local);
+            TogetherBugfixRegression.CheckFresh(host);
             yield return Wait("party-descended");
+            if (TogetherBugfixRegression.Enabled) {
+                yield return TogetherBugfixRegression.ProbeClientJump(host.body);
+            }
             yield return new WaitForSecondsRealtime(2);
             Sample("client", Phase, local, host);
             Check(Vector2.Distance(local.pos, host.pos) <= 20 && Vector2.Distance(local.pos, Body_PlaceBody_MultiplayerPatch.SpawnLocation) > 70, "initial FRIEND descended with host");
@@ -265,7 +291,9 @@ internal static class LateJoinSpawnRegression {
             float distance = Vector2.Distance(local.pos, host.pos);
             if (Phase == "new") Check(Diagnosis ? distance > 50 : distance <= 2, Diagnosis ? "baseline client reproduced wrong initial spawn" : "new identity sees itself within two tiles of host");
             if (Phase == "off") Check(Vector2.Distance(local.pos, Body_PlaceBody_MultiplayerPatch.SpawnLocation) <= 2 && distance > 50, "rule off client uses initial spawn");
+            if (Phase == "new") TogetherBugfixRegression.CheckFresh(local);
             if (Phase == "saved") {
+                if (TogetherBugfixRegression.Enabled) TogetherBugfixRegression.CheckSaved(local);
                 var at = JsonConvert.DeserializeObject<float[]>(File.ReadAllText(Path.Combine(Folder, "saved-friend.json")));
                 Check(Vector2.Distance(local.pos, new Vector2(at[0], at[1])) <= 2 && distance > 40, "saved FRIEND client restores its own position");
             }

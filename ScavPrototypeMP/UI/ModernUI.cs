@@ -25,6 +25,7 @@ namespace Together;
 
 
 [HarmonyPatch(typeof(SettingsMenu), nameof(SettingsMenu.ResetToDefault))]
+[HarmonyBefore(CuCoreRuntime.PluginGuid)]
 static class SettingsMenu_ResetToDefault_MultiplayerPatch {
 static bool Prefix(SettingsMenu __instance) {
 if ((int)Util.GetSettingsPanelOpenedCategory() == SettingsMenu_Start_MultiplayerPatch.multiplayerSettingsMenuTabIndex) {
@@ -51,10 +52,10 @@ public static class SettingsMenu_Start_MultiplayerPatch {
 public static List<GameObject> spawnedSettings => SettingsMenu.instance.spawnedSettings;
 public static RectTransform content => SettingsMenu.instance.content;
 
-internal static int multiplayerSettingsMenuTabIndex = 100;
+// CUCoreLib assigns its own categories starting at 100.
+internal const int multiplayerSettingsMenuTabIndex = int.MaxValue;
 static Button multiplayerTabButton = null;
 static RectTransform VCVizRectTransform = null;
-internal static Delegate bugreportFunctionCreator = null;
 internal static GameObject DeactivateButton = null;
 public static GameObject UpdateButton = null;
 public static TextMeshProUGUI UpdateStatusText = null;
@@ -87,9 +88,6 @@ multiplayerTabButton = inst;
 var newbutton = inst.GetComponent<Button>();
 var buttonrect = newbutton.transform as RectTransform;
 sm.buttons.Add(inst);
-// Keep the sentinel out of the real button range. Other plugins may append
-// their own native tabs after this one; SelectTab(100) must never select one.
-multiplayerSettingsMenuTabIndex = 100;
 newbutton.onClick.RemoveAllListeners();
 
 buttonrect.anchoredPosition = lastPos + asV2 * 0.5f;
@@ -132,7 +130,7 @@ spawnedSettings.Add(handler);
 const string gap = "     ";
 
 foreach (var settingsTab in UIMainMenu.SettingsTab.tabs) {
-var fields = UIMainMenu.GetSettingsFromStaticClass(settingsTab.settings_origin);
+
 
 // Big label with  settingsTab.name
 {
@@ -151,7 +149,8 @@ Button.Destroy(button);
 }
 }
 
-CreateSettingFields(fields, ref num);
+if (settingsTab.settings_origin != null)
+CreateSettingFields(UIMainMenu.GetSettingsFromStaticClass(settingsTab.settings_origin), ref num);
 
 //Additional buttons
 {
@@ -260,12 +259,11 @@ rect.offsetMax -= Vector2.one * 10f;
 if (UIMainMenu.BuildUpdateButton != null) {
 UIMainMenu.BuildUpdateButton();
 }
-} else if (settingsTab == UIMainMenu._bugreport_setting_tab && bugreportFunctionCreator != null) {
-
-bugreportFunctionCreator.DynamicInvoke();
-
-
-} else if (settingsTab == UIMainMenu._debug_setting_tab) { }
+#if FULLGAME
+} else if (settingsTab == UIMainMenu._bugreport_setting_tab) {
+Together.UI.P6.P6BugReport.AddSettingsButton(ref num);
+#endif
+}
 }
 
 num += 60;

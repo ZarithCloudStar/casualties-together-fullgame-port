@@ -724,7 +724,7 @@ public static class Item_SetupItems_Listener {
 
 		//OG: Item.SetupItems       V510
 		Item.GlobalItems["sleepingbag"].useAction = delegate (Body body, Item item) {
-            if (Multiplayer.rules.DisableSleep) {
+            if (!TrustPermissions.SleepAllowed(body)) {
 
                 if (body.IsBodyLocal()) {
                     PlayerCamera.main.PlayUISound(PlayerCamera.UISoundType.Deny);
@@ -1405,7 +1405,6 @@ public static class Body_CombineItems_MultiplayerPatch {
                     if (Input.GetKey(KeyBinds.GetBind("expanddesc"))) {
                         float amount = component.SpaceLeft;
                         combinerguy.CombineLiquids(component, component2, amount);
-                        DoTheCombineAnnouncement(true, amount, combinerguy, it1, it2);
                     } else
 #endif
                         PlayerCamera.main.StartLiquidTransfer(component, component2);
@@ -1426,7 +1425,7 @@ public static class Body_CombineItems_MultiplayerPatch {
 
 
 
-    public static bool DoTheCombineAnnouncement(bool isfluid, float ml, Body body, Item it1, Item it2) {
+    public static bool DoTheCombineAnnouncement(Body body, Item it1, Item it2) {
 
         if (ItemSync.ItemCanBeIgnoredForNetwork(it1) || ItemSync.ItemCanBeIgnoredForNetwork(it2)) {
 #if !RELEASE
@@ -1441,19 +1440,15 @@ public static class Body_CombineItems_MultiplayerPatch {
             isi.SetIgnoreTimeForRoundTrip();
             isi2.SetIgnoreTimeForRoundTrip();
 
-            var didcombine = isfluid || Body_CombineItems(body, it1, it2);
+            var didcombine = Body_CombineItems(body, it1, it2);
 
             if (didcombine) {
-                var msgname = isfluid ? NetmsgId.SERVER_CombineLiquidItems : NetmsgId.SERVER_BodyCombineItems;
+                const NetmsgId msgname = NetmsgId.SERVER_BodyCombineItems;
 
                 var writer = Net.CreateWriter(msgname);
 
                 writer.Put(isi.syncId);
                 writer.Put(isi2.syncId);
-                if (isfluid) {
-                    writer.Put(ml);
-                }
-
                 Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
                 if (log.verbose) Plugin.log.LogInfo($"BODY_COMBINE_OVERRIDE sending {msgname} {isi} x {isi2}  ");
 
@@ -1482,7 +1477,7 @@ public static class Body_CombineItems_MultiplayerPatch {
             }
 
             if (__instance.CanCombine(it1, it2)) {
-                return DoTheCombineAnnouncement(false,0, __instance, it1, it2);
+                return DoTheCombineAnnouncement(__instance, it1, it2);
             }
 
             return false; // i reimplemented dat shi, only my version of the function runs
@@ -1493,19 +1488,32 @@ public static class Body_CombineItems_MultiplayerPatch {
 
 
 
-[HarmonyPatch(typeof(LiquidTransfer), nameof(LiquidTransfer.Finish))]
-public static class LiquidTransfer_Finish_MultiplayerPatch {
-    public static void Postfix(LiquidTransfer __instance) {
-        // forced pickups are only from scripted, or a part of a larget methods, we can ignore force
-        if (Multiplayer.IsNetworkActiveAndIsWorldGenerated()) {
-            if (Util.IsBodyLocal(PlayerCamera.main.body)) {
-                Body_CombineItems_MultiplayerPatch.DoTheCombineAnnouncement(true, __instance.ml, PlayerCamera.main.body, __instance.transferTo.GetComponent<Item>(), __instance.transferFrom.GetComponent<Item>());
-            }
+[HarmonyPatch(typeof(Body), nameof(Body.CombineLiquids))]
+static class BodyCombineLiquidsMultiplayerPatch {
+    static bool Prefix(Body __instance, WaterContainerItem wat1, WaterContainerItem wat2, float amt) {
+        if (!Multiplayer.IsNetworkActiveAndIsWorldGenerated() || !Util.IsBodyLocal(__instance))
+            return true;
+        if (!ItemSync.CanPour(__instance, wat1, wat2, amt))
+            return false;
+        if (Net.IsServer)
+            return true;
+        if (ItemSync.TryGetSyncInfo(wat1.item, out var destination) && ItemSync.TryGetSyncInfo(wat2.item, out var source)) {
+            var writer = Net.CreateWriter(NetmsgId.SERVER_CombineLiquidItems);
+            writer.Put(destination.syncId);
+            writer.Put(source.syncId);
+            writer.Put(amt);
+            Net.Client_Send(DeliveryMethod.ReliableOrdered, writer);
+        } else {
+            NetObjectRegistry.AlertObjectNotRegistered();
         }
+        return false;
+    }
+
+    static void Postfix(WaterContainerItem wat2, bool __runOriginal) {
+        if (__runOriginal && Net.IsServer)
+            ItemSync.RemoveEmptyTemporaryBottle(wat2);
     }
 }
-
-
 
 [HarmonyPatch(typeof(Body),  nameof(Body.SwitchHands) )]
 static class Body_SwitchHands_MultiplayerPatch{
@@ -2067,7 +2075,10 @@ internal class ItemSync : CasualtiesTogetherSingleton {
             component.CreateSprites(body);
         }
 
-        return item.transform.parent == limb.transform;
+        bool worn = item.transform.parent == limb.transform;
+        if (worn)
+            WearableSkinBinding.Refresh(item);
+        return worn;
     }
 
 	public static void Container_ForceLoadItem(Item item, Container container) {
@@ -2242,6 +2253,8 @@ public static void RefreshWearableSpeciesSprites(Body body) {
             if (item.TryGetComponent<Wearable>(out var wearable)) {
                 item.TryGetComponent(out WearableSpriteSwap swap);
                 wearable.CreateSprites(body, swap);
+            } else {
+                WearableSkinBinding.Refresh(item);
             }
         }
     }
@@ -2999,49 +3012,36 @@ public static void BetterUseItem( Body body, Item item) {
 
 
 
-    [ServerReceiver((byte)NetmsgId.SERVER_CombineLiquidItems)]
-    static void ServerReceiver__CombineLiquidItems(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
+    internal static bool CanPour(Body body, WaterContainerItem destination, WaterContainerItem source, float amount) =>
+        body != null && body.conscious && destination != null && source != null && destination != source &&
+        destination.item != null && destination.item.id != "craftingbottle" && source.item != null &&
+        destination.SpaceLeft > 0f && source.CurrentTotal > 0f && Util.IsFinite(amount) && amount > 0f;
 
-        reader.Get(out knetid syncid1);
-        reader.Get(out knetid syncid2);
-        reader.Get(out float amt);
-
-
-        // ignore this request if still didnt generate world or is not conscious
-        if (Util.IsWorldGenerated() && ScavPlayer.GetBodyFromClientId(clientId) is var body && body != null && body.conscious && Util.IsFinite(amt)) {
-
-            if (TryGetItem(syncid1, out var isi1, out var item1) && TryGetItem(syncid2, out var isi2, out var item2) && isi1.IsLiquidContainer() && isi2.IsLiquidContainer()) {
-
-                // check if not too far
-                if (CheckIfBodyReachThisItem(isi1, body) && CheckIfBodyReachThisItem(isi2, body)) {
-                    // is host
-                    if (!Util.IsBodyLocal(body)) {
-                        var cancombine = body.CanCombine(isi1.item, isi2.item);
-
-                        if (verbose) Plugin.log.LogInfo($"Server received CombineLiquidItems {cancombine} {isi1} x {isi2} ");
-                        if (DebugHelp._DEV_VISUALISE_NET_EVENTS) DebugHelp.OnNetEvent(body.transform.position, $"S: CombineLiquidItems {cancombine} {clientId} {isi1} x {isi2} ");
-
-                        if (cancombine) {
-                            ServerMain.Server_AnnounceSound(isi1.go.transform.position, "waterpour", ServerMain.GetListOfClientIdsExceptThisAndHost(clientId));
-                            body.CombineLiquids(isi1.liquidcontainer, isi2.liquidcontainer, amt);
-                        }
-                    }
-
-                    // i will not send double cuz idk how to check for destroyed things properly 
-
-                    NetObjectRegistry.SafeNewGO(isi1.go);
-
-                } else {
-                    if (verbose) Plugin.log.LogWarning($"SERVER CombineLiquidItems: {isi1} {isi2} , but client was too far!");
-                }
-            }
+    internal static void RemoveEmptyTemporaryBottle(WaterContainerItem source) {
+        if (Net.IsServer && source != null && source.item != null && source.item.id == "craftingbottle" &&
+            source.CurrentTotal <= 0f && TryGetSyncInfo(source.item, out var sync) && !sync.IsDestroyed) {
+            if (log.verbose)
+                log.l($"[drop] consumed empty temporary bottle sync={sync.syncId}:{sync.Version} contained={source.item.transform.parent != null}");
+            sync.Destroy();
         }
-
     }
 
+    [ServerReceiver((byte)NetmsgId.SERVER_CombineLiquidItems)]
+    static void ServerReceiver__CombineLiquidItems(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
+        reader.Get(out knetid destinationId);
+        reader.Get(out knetid sourceId);
+        reader.Get(out float amount);
 
+        if (!Util.IsWorldGenerated() || ScavPlayer.GetBodyFromClientId(clientId) is not Body body ||
+            Util.IsBodyLocal(body) || !TryGetItem(destinationId, out var destination, out _) ||
+            !TryGetItem(sourceId, out var source, out _) || !destination.IsLiquidContainer() || !source.IsLiquidContainer() ||
+            !CanPour(body, destination.liquidcontainer, source.liquidcontainer, amount) ||
+            !CheckIfBodyReachThisItem(destination, body) || !CheckIfBodyReachThisItem(source, body))
+            return;
 
-
+        body.CombineLiquids(destination.liquidcontainer, source.liquidcontainer, amount);
+        ServerMain.Server_AnnounceSound(destination.go.transform.position, "waterpour", ServerMain.AllClientIdsExceptHost);
+    }
 
     [ServerReceiver( (byte)NetmsgId.SERVER_ItemChangeContainer)]
     static void ServerReceiver__ItemChangeContainer(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {

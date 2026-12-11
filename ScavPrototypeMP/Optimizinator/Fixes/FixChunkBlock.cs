@@ -1,4 +1,5 @@
-using HarmonyLib;
+using LiteNetLib;
+using LiteNetLib.Utils;
 using Together;
 
 namespace KrokV5Optimization;
@@ -35,21 +36,19 @@ internal static class FixChunkBlock
 	{
 		if (plr == null || plr.ServerPlayerState == null || plr.ServerPlayerState.known_chunks == null)
 			return false;
-		if (!ChunkWire.CanSend(plr.playerId))
-			return false;
 		ushort[,] blocks = WorldChunkSync.worldBlocks;
 		if (blocks == null)
 			return false;
 
 		ChunkWire.Pack(blocks, coord.x * ChunkWire.Tiles, coord.y * ChunkWire.Tiles);
-		if (!FixUtilCompressDeflate.Try(ChunkWire.Raw, out byte[] compressed) || compressed == null)
+		if (!ChunkWire.TryCompress(false, coord.x, coord.y, out byte[] compressed))
 			return false;
 
-		object writer = ChunkWire.Begin(NetmsgId.CLIENT_WorldTilemapChunk);
-		if (writer == null || !ChunkWire.PutByte(writer, coord.x) || !ChunkWire.PutByte(writer, coord.y) || !ChunkWire.PutBytes(writer, compressed))
-			return false;
-		if (!ChunkWire.Send(writer, reliable, plr.playerId))
-			return false;
+		NetDataWriter writer = Net.CreateWriter(NetmsgId.CLIENT_WorldTilemapChunk);
+		writer.Put(coord.x);
+		writer.Put(coord.y);
+		writer.PutBytesWithLength(compressed);
+		Net.Server_SendToClients(reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable, writer, plr.playerId);
 		plr.ServerPlayerState.known_chunks[coord.x, coord.y] = true;
 		Hits++;
 		return true;

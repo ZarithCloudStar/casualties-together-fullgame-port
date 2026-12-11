@@ -101,6 +101,7 @@ internal static class WorldObjectSnapshot {
             }
             // Read errors for an otherwise supported object fail the save batch.
             var record = Capture(go, resource, document.objects.Count + 1, parent);
+            record.chipSite = ChipSiteSync.IsSiteItem(world, go);
             document.objects.Add(record);
             ids.Add(go, record.id);
         }
@@ -279,6 +280,7 @@ internal static class WorldObjectSnapshot {
                 if (!entry.data.active) ChunkSleep.Drop(go);
                 go.SetActive(entry.data.active);
                 ready.Add(entry.data.id, go);
+                if (entry.data.chipSite && Net.IsServer) ChipSiteSync.RestoreSite(batch.world, go);
             } catch (Exception ex) {
                 SkipObject(batch, entry.data, "finish", ex.Message, ex, go);
             }
@@ -410,6 +412,8 @@ internal static class WorldObjectSnapshot {
         };
         record.usable = go.GetComponent<UsableObject>() != null;
         if (building != null) record.seating = new[] { building.blockPlacedOn.x, building.blockPlacedOn.y };
+        if (go.TryGetComponent(out StalactiteDropper drop))
+            record.stalactiteImpactSpent = StalactiteMultiplayer.ImpactSpent(drop);
         if (go.TryGetComponent<SurvivorNote>(out var note)) {
             record.noteFont = Array.IndexOf(note.fonts, note.fontAsset);
             if (note.loreSprite != null) record.noteSprite = SnapshotPrefabCatalog.SpriteKey(note.loreSprite);
@@ -503,6 +507,7 @@ internal static class WorldObjectSnapshot {
         go.transform.SetPositionAndRotation(Position(record), Rotation(record));
         go.transform.localScale = new Vector3(record.scale[0], record.scale[1], record.scale[2]);
         ApplyFields(go, record.components, final);
+        var stalactite = go.GetComponent<StalactiteDropper>();
         if (final && go.TryGetComponent<DrillPod>(out var drill) && drill.working) {
             if (go.TryGetComponent<UsableObject>(out var use)) Object.DestroyImmediate(use);
             go.GetComponent<BuildingEntity>().description = Locale.GetBuilding("drillpoddscfixed");
@@ -515,8 +520,16 @@ internal static class WorldObjectSnapshot {
             if (record.seating != null) {
                 building.blockPlacedOn = new Vector2Int(record.seating[0], record.seating[1]);
                 var world = WorldGeneration.world;
-                if (final && building.requireGround && record.seating[0] >= 0 && record.seating[1] >= 0 && record.seating[0] < world.width && record.seating[1] < world.height)
-                    world.ChunkUpdated[record.seating[0] / WorldGeneration.CHUNKSIZE, record.seating[1] / WorldGeneration.CHUNKSIZE].AddListener(building.CheckSeating);
+                if (final && (stalactite != null || building.requireGround) && record.seating[0] >= 0 &&
+                    record.seating[1] >= 0 && record.seating[0] < world.width && record.seating[1] < world.height) {
+                    var chunk = world.ChunkUpdated[record.seating[0] / WorldGeneration.CHUNKSIZE, record.seating[1] / WorldGeneration.CHUNKSIZE];
+                    if (stalactite != null) {
+                        if (Net.IsServer && !stalactite.dropped)
+                            chunk.AddListener(stalactite.CheckSeating);
+                    } else {
+                        chunk.AddListener(building.CheckSeating);
+                    }
+                }
             }
             if (record.background) {
                 var tracker = go.GetComponent<TrackerBuildingEntityBackgroundified>() ?? go.AddComponent<TrackerBuildingEntityBackgroundified>();
@@ -525,6 +538,8 @@ internal static class WorldObjectSnapshot {
             }
         }
         ApplyPresentation(go, record, final);
+        if (stalactite != null)
+            StalactiteMultiplayer.Restore(stalactite, record.stalactiteImpactSpent, final);
         if (final && go.TryGetComponent<SpikeStabberScript>(out var spike) && spike.activated)
             SpikeSpentPose.Restore(spike);
     }
@@ -702,15 +717,6 @@ internal static class WorldSnapshot_DestroyWithChanceStart {
         if (StructureCoverageRegression.Enabled && __instance.GetComponentInParent<CoverageFixtureRoot>() != null) return false;
 #endif
         return !Util.GameIsFull() || __instance.GetComponentInParent<WorldSnapshotRestored>() == null;
-    }
-}
-[HarmonyPatch(typeof(LifepodPump), "Awake")]
-internal static class WorldSnapshot_PumpAwake {
-    static bool Prefix() {
-#if TESTING
-        if (StructureCoverageRegression.Placing) return false;
-#endif
-        return !WorldObjectSnapshot.Instantiating;
     }
 }
 #endif

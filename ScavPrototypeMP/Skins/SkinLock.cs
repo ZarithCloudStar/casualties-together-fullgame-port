@@ -1,7 +1,6 @@
 using CUCoreLib.Networking;
 using Newtonsoft.Json.Linq;
 using System;
-using System.Reflection;
 
 // a locked client keeps the skin it already sent. a joiner gets one more change.
 internal static class SkinLock {
@@ -143,20 +142,7 @@ internal static class SkinLock {
 
     private static void ChatMessage(string message) {
         try {
-            Assembly assembly = MultiplayerApi.KrokMpAssembly;
-            Type chat = assembly == null ? null : assembly.GetType("Together.Chat");
-            if (chat == null) {
-                return;
-            }
-
-            MethodInfo method = chat.GetMethod("LogMessage",
-                new[] { typeof(string), typeof(string), typeof(bool).MakeByRefType() });
-            if (method == null) {
-                return;
-            }
-
-            object[] args = { message, string.Empty, false };
-            method.Invoke(null, args);
+            Together.Chat.LogMessage(message, string.Empty);
         } catch (Exception ex) {
             Log("chat failed: " + ex.Message);
         }

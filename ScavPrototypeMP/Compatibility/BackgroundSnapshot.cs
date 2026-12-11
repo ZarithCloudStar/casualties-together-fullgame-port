@@ -115,7 +115,7 @@ internal static class BackgroundSnapshot {
                 var components = new List<WorldObjectComponent>();
                 WorldObjectSnapshot.CaptureFields(map.transform, "", components);
                 document.backgrounds.Add(new WorldBackgroundRecord {
-                    components = components, hasPump = map.GetComponentInChildren<LifepodPump>(true) != null,
+                    components = components, hasPump = LifepodPumpSync.HasPump(map.gameObject),
                     networkKey = WorldSnapshotTransfer.SnapshotMode ? WorldSnapshotTransfer.Key(map.gameObject) : 0,
                     template = id, shape = shape, matrix = matrix, color = new[] { color.r, color.g, color.b, color.a },
                     health = building.GetHealth(), active = ChunkSleep.SnapshotActive(map.gameObject), visible = renderer == null || renderer.enabled,
@@ -253,7 +253,7 @@ internal static class BackgroundSnapshot {
         go.GetComponent<Tilemap>().color = new Color(record.color[0], record.color[1], record.color[2], record.color[3]);
         if (go.TryGetComponent<TilemapRenderer>(out var renderer)) renderer.enabled = record.visible;
         WorldObjectSnapshot.ApplyFields(go, record.components, final);
-        if (final && record.hasPump == false) foreach (var pump in go.GetComponentsInChildren<LifepodPump>(true)) Object.DestroyImmediate(pump.gameObject);
+        if (!final && record.hasPump.HasValue) LifepodPumpSync.Apply(go, record.hasPump.Value);
         if (final && record.components != null && go.GetComponentInChildren<LifepodController>(true) is var pod && pod != null) {
             pod.heatState--; pod.ToggleHeatState();
         }

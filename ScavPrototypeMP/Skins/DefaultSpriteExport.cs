@@ -19,7 +19,7 @@ internal static class DefaultSpriteExport {
         new Dictionary<string, Sprite>(StringComparer.Ordinal);
 
     internal static void Capture(Sprite sprite) {
-        if (sprite == null) {
+        if (sprite == null || SkinArt.IsCustom(sprite)) {
             return;
         }
 

@@ -129,6 +129,10 @@ namespace Together {
         }
 
         public static void RestartGame() {
+            if (DedicatedServer.Active) {
+                DedicatedServer.RequestShutdown();
+                return;
+            }
 
             try {
 #if !DONT_RESTART_IF_RESTART_BULLSHIT
@@ -152,7 +156,6 @@ namespace Together {
 
         private void Awake() {
             log = base.Logger;
-            SessionLogGame.Start();
 
             main = this;
             s = this.gameObject;
@@ -206,13 +209,20 @@ namespace Together {
                 log.LogError("PlayerPrefs: FORCE_DISABLE_MP_MOD: LOADING: " + e.ToString());
             }
             CheckCommandlineArgsForThisMod();
+            if (!DedicatedServer.Initialize(cmd_start__is_dedicated_server)) return;
+            SessionLogGame.Start();
+#if FULLGAME
+            HeadlessLaunch.Configure(Config);
+#endif
 
-            try {
-                PlayerPrefsExtended.SetBool(FORCEDISABLE_PLAYERPREF_KEY, FORCE_DISABLE_MP_MOD);
-                PlayerPrefs.Save();
-                PlayerPrefsExtended.SetBool("KrokoshaCasualtiesMP_FORCE_DISABLE_MP_MOD", true); 
-            } catch (Exception e) {
-                log.LogError("PlayerPrefs: FORCE_DISABLE_MP_MOD: SAVING: " + e.ToString());
+            if (!DedicatedServer.Active) {
+                try {
+                    PlayerPrefsExtended.SetBool(FORCEDISABLE_PLAYERPREF_KEY, FORCE_DISABLE_MP_MOD);
+                    PlayerPrefs.Save();
+                    PlayerPrefsExtended.SetBool("KrokoshaCasualtiesMP_FORCE_DISABLE_MP_MOD", true);
+                } catch (Exception e) {
+                    log.LogError("PlayerPrefs: FORCE_DISABLE_MP_MOD: SAVING: " + e);
+                }
             }
 
             try {
@@ -350,10 +360,12 @@ namespace Together {
             // MULTIPLAYER
             // also create my global object that will track everything
 
-            this.AddComponent<SettingsAutoSaver>();
-        try { SpriteReplacerPlugin.EnsureLoaded(); } catch (Exception e) { log.LogError("Skin boot: " + e); }
+            if (!DedicatedServer.Active) {
+                this.AddComponent<SettingsAutoSaver>();
+                try { SpriteReplacerPlugin.EnsureLoaded(); } catch (Exception e) { log.LogError("Skin boot: " + e); }
+            }
         var mainsingleton = this.AddComponent<Multiplayer>();
-        UI.TeammateList.TeammateListHost.Init(this);
+        if (!DedicatedServer.Active) UI.TeammateList.TeammateListHost.Init(this);
 
 
             try {
@@ -382,7 +394,7 @@ namespace Together {
             }
 
 
-            base.StartCoroutine(DelayedDelayedTestGameStartImmidiate());
+            base.StartCoroutine(DedicatedServer.Active ? DedicatedServer.Start() : DelayedDelayedTestGameStartImmidiate());
         }
 
 
@@ -455,8 +467,10 @@ namespace Together {
 
         private void Start() {
 #if FULLGAME
-            if (Util.GameIsFull() && SupportsGameVersion(Application.version))
+            if (SUCCESFULLY_INITIALIZED && Util.GameIsFull() && SupportsGameVersion(Application.version)) {
+                CuCoreFreshDropCompatibility.Install(harmony);
                 StartCoroutine(CuCacheWarm.BeforeWorldGeneration());
+            }
 #endif
             Invoke(nameof(DelayedCoroutineToSkipScavIntro), 0.5f);
             log.LogInfo($"Invoked main {MyPluginInfo.PLUGIN_GUID} function, 1s...");
@@ -467,6 +481,9 @@ namespace Together {
         }
 
         private void OnDestroy() {
+#if FULLGAME
+            if (!DedicatedServer.Active) HeadlessLaunch.Close();
+#endif
             RestoreMaximumDeltaTime();
             try {
                 OptimizerMain.Shutdown();
@@ -474,6 +491,7 @@ namespace Together {
             try {
                 Net.ShutdownReset();
             } catch (Exception e) { }
+            DedicatedServer.Release();
             Together.log.l("Plugin.OnDestroy()");
             SessionLog.CleanExit();
         }
@@ -1235,9 +1253,15 @@ namespace Together {
         private double physicsClock;
         private float nextDuneBite;
         private void Update() {
+#if FULLGAME
+            if (!DedicatedServer.Active) HeadlessLaunch.Tick();
+#endif
+            DedicatedServer.Tick();
+            if (MultiplayerQuit.Quitting && DedicatedServer.Active) return;
             if (stepCapEnabled && SUCCESFULLY_INITIALIZED)
                 CapPhysicsCatchUp();
             SessionLog.Heartbeat();
+            if (SUCCESFULLY_INITIALIZED) TrustPermissions.Tick();
             FrameBuckets.NoteFrame(Time.unscaledDeltaTime);
             long tick = FrameBuckets.Start();
 #if FULLGAME
@@ -1302,6 +1326,7 @@ namespace Together {
         private void LateUpdate() {
             OptimizerMain.LateTick();
             ChunkSleep.LateFly();
+            DedicatedServer.ApplyHeadlessSettings();
         }
         [ClientReceiver((byte)NetmsgId.CLIENT_SetWindowPos)]
         static void ClientReceiver__SetWindowPos(knetid _, LiteNetLib.Utils.NetDataReader reader) {

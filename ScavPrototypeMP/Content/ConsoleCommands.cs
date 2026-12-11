@@ -627,6 +627,10 @@ args => CharacterSelection.ExecuteCommand(args), new Dictionary<int, List<string
 }
 #endif
 
+RegisterCommand_LocalOnly(new Command("exportbugreport",
+    "MP - export a local bug-report zip (logs + screenshot, no upload).",
+    args => BugReportExport.Export(string.Join(" ", args)), null));
+
 // patched commands
 try {
 

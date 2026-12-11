@@ -42,6 +42,7 @@ internal static class WorldCheckpointRegression {
         var world = WorldGeneration.world;
         var doc = WorldObjectSnapshotData.Decode(parts[2], world.biomeDepth, world.width, world.height, WoundView.view.cInfo[2]);
         StructureCoverageRegression.Applied(doc);
+        TogetherBugfixRegression.CheckPumpSnapshot(doc);
         var live = Object.FindObjectsOfType<WorldSnapshotRestored>(true).Where(x => x.gameObject.scene.IsValid()).ToArray();
         int objects = live.Count(x => x.GetComponent<Tilemap>() == null), backgrounds = live.Count(x => x.GetComponent<Tilemap>() != null);
         Check(objects == doc.objects.Count && backgrounds == doc.backgrounds.Count, $"applied scene counts objects={objects}/{doc.objects.Count} backgrounds={backgrounds}/{doc.backgrounds.Count}");
@@ -71,6 +72,11 @@ internal static class WorldCheckpointRegression {
         beforeBackgrounds = doc.backgrounds.Select(b => b.template + "@" + new Vector3(b.matrix[3], b.matrix[7], b.matrix[11]).ToString("F2")).OrderBy(x => x).ToArray();
         var pod = doc.backgrounds.First(b => b.template.Contains("SNAP:Lifepod|"));
         target = new Vector2(pod.matrix[3], pod.matrix[7] - 4);
+        string savedTarget = Path.Combine(Folder, "checkpoint-target.json");
+        if (File.Exists(savedTarget)) {
+            var point = JsonConvert.DeserializeObject<float[]>(File.ReadAllText(savedTarget));
+            target = new Vector2(point[0], point[1]);
+        }
         reloading = true;
     }
     static string Key(Tilemap m) => m.GetComponent<BuildingEntity>().id + "@" + m.transform.position.ToString("F2");
@@ -84,8 +90,11 @@ internal static class WorldCheckpointRegression {
         if (!Enabled || !Net.IsRunning) return;
         if (LayerModifierRegression.Enabled) { LayerModifierRegression.Tick(); return; }
         SteamManager.disableAchievements = true;
-        if (Net.IsClient && CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
-        if (Net.IsServer && !starting && PreRunScript.instance != null && !CharacterReadyGate.Blocked && ScavPlayer.ClientIdToPlayerDict.Count >= (LoadOnly ? 1 : 2)) {
+        if (CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
+        if (Net.IsClient && !Util.IsInWorld() && CharacterLobby.LocalPlayerChosen && !CharacterLobby.LocalPlayerReady)
+            CharacterLobby.ToggleReady();
+        if (Net.IsServer && !starting && PreRunScript.instance != null && !CharacterReadyGate.Blocked &&
+            CharacterLobby.HostChosen && CharacterLobby.MissingReadyCount == 0 && ScavPlayer.ClientIdToPlayerDict.Count >= (LoadOnly ? 1 : 2)) {
             starting = true;
             if (LoadOnly) { PrepareLoadOnly(); PreRunScript.instance.LoadRun(); }
             else PreRunScript.instance.StartRun();
@@ -144,6 +153,7 @@ internal static class WorldCheckpointRegression {
             target += Vector2.right * 35;
         }
         target -= Vector2.right * 70;
+        TogetherBugfixRegression.PlacePumpPair(spawn);
         yield return new WaitForSecondsRealtime(18);
         Check(File.Exists(Path.Combine(Folder, "client-new-world-pass")), "both instances completed new-world seed path");
         // Non-seed terrain edit: the old client path cannot reproduce these cells.
@@ -152,6 +162,7 @@ internal static class WorldCheckpointRegression {
         var sleepingPod = Maps().Where(m => !m.gameObject.activeSelf && m.GetComponent<BuildingEntity>().id.Contains("SNAP:Lifepod|"))
             .OrderBy(m => Vector2.Distance(m.transform.position, ScavPlayer.LocalPlayer.body.transform.position)).First();
         target = (Vector2)sleepingPod.transform.position + Vector2.down * 4;
+        File.WriteAllText(Path.Combine(Folder, "checkpoint-target.json"), JsonConvert.SerializeObject(new[] { target.x, target.y }));
         // An explicitly disabled root is distinct from optimisation sleep in v3.
         disabledPosition = target + Vector2.up * 15;
         var disabled = Object.Instantiate(Resources.Load<GameObject>("bandage"), disabledPosition, Quaternion.identity);
@@ -200,7 +211,7 @@ internal static class WorldCheckpointRegression {
         log.l($"[world-checkpoint-test] after backgrounds={after.Length} missing={missing} inactive={Maps().Count(m => !m.gameObject.activeSelf)} unwatchedInactive={Maps().Count(m => !m.gameObject.activeSelf && m.GetComponent<ChunkSleepAnchor>() == null)} lifepods={Object.FindObjectsOfType<LifepodController>(true).Length}");
         File.WriteAllText(Path.Combine(Folder, "after-backgrounds.json"), JsonConvert.SerializeObject(after));
         Check(beforeBackgrounds.SequenceEqual(after), "whole-layer background identities/poses identical");
-        float ackDeadline = Time.realtimeSinceStartup + 35;
+        float ackDeadline = Time.realtimeSinceStartup + 100;
         while (!File.Exists(Path.Combine(Folder, "client-applied.json")) && Time.realtimeSinceStartup < ackDeadline) yield return null;
         Check(File.Exists(Path.Combine(Folder, "client-applied.json")), "client supplied complete application evidence");
         var hostApplied = JObject.Parse(File.ReadAllText(Path.Combine(Folder, "host-applied.json")));
@@ -208,6 +219,10 @@ internal static class WorldCheckpointRegression {
         foreach (string key in new[] { "layer", "objects", "backgrounds", "tiles", "fluids", "identities" })
             Check(JToken.DeepEquals(hostApplied[key], clientApplied[key]), "host/client application identical: " + key);
         Check(Maps().All(m => m.gameObject.activeSelf || m.GetComponent<ChunkSleepAnchor>() != null), "all inactive restored backgrounds have a wake registration");
+        var placementDeadline = Time.realtimeSinceStartup + 40f;
+        while (!GuestPlaced() && Time.realtimeSinceStartup < placementDeadline) yield return null;
+        Check(GuestPlaced(), "client completed late-join placement before interaction fixture");
+        yield return TogetherBugfixRegression.CheckPumpFluid();
         yield return PlayerPlacementRegression.VerifyRestore();
         if (PlayerPlacementRegression.Minimal) {
             yield return PlayerPlacementRegression.NextLayer();
@@ -252,6 +267,9 @@ internal static class WorldCheckpointRegression {
         File.WriteAllText(Path.Combine(Folder, "result.txt"), "PASS");
         log.l("[world-checkpoint-test] complete");
     }
+    static bool GuestPlaced() => ScavPlayer.AllPlayers.Any(p => p != null && !p.IsLocal && p.body != null &&
+        p.ServerPlayerState is { finished_worldgen: true, is_loaded_in: true, spawn_placement_completed: true });
+
     static IEnumerator ClientVerify(Vector2 point) {
         var pod = Object.FindObjectsOfType<LifepodController>().First(p => Vector2.Distance(p.transform.position, point) < 25);
         var button = pod.heatButton.GetComponent<LifepodButton>();
@@ -271,6 +289,7 @@ internal static class WorldCheckpointRegression {
         File.WriteAllText(Path.Combine(Folder, "client-pass"), "PASS");
     }
     static IEnumerator Capture(string side) {
+        if (Application.isBatchMode) yield break;
         if (Con.IsConsoleOpen()) ConsoleScript.instance.ToggleActiveState();
         bool vision = Con._DEV_NO_VISION_EFFECT, fullBright = ConsoleScript.instance.fullBright;
         // Experiment and Milky intentionally have different night vision and

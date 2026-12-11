@@ -115,7 +115,7 @@ internal static class SaveSlots {
         });
     }
 
-    internal static void ImportTransferredSlot(int slot, string source, string hostName) {
+    internal static Action ImportTransferredSlot(int slot, string source, string hostName) {
         if (!Enabled || slot < 1 || slot > SaveSlotStore.Count) throw new InvalidOperationException("无效的存档槽位。");
         if (string.IsNullOrWhiteSpace(source) || !Directory.Exists(source)) throw new InvalidDataException("迁移存档暂存目录不存在。");
         Ensure();
@@ -130,9 +130,9 @@ internal static class SaveSlots {
             layer = root.Value<int>("biome"),
             playerCount = Directory.GetDirectories(source).Count(path => Path.GetFileName(path).StartsWith("STEAM_", StringComparison.Ordinal))
         };
-        Store.Publish(slot, meta, source, Validate);
-        RememberActive(slot);
+        var rollback = Store.PublishTransfer(slot, meta, source, Validate);
         log.l($"SLOTS: imported host transfer slot={slot} source={source}");
+        return rollback;
     }
 
     internal static void PrepareTransferredLoad(int slot) {
@@ -140,6 +140,18 @@ internal static class SaveSlots {
             throw new InvalidOperationException("无法准备迁移存档。");
         PrepareLoadSlot(slot);
         log.l($"SLOTS: prepared transferred slot={slot} source={Store.Data(slot)} working={DirectoryPath}");
+    }
+
+    // A failed next-layer handoff can resume the original host's verified
+    // working checkpoint without publishing over any of their five slots.
+    internal static void PrepareTransferredWorkingLoad() {
+        if (!Enabled || !Net.IsHost || Busy || LoadPrepared) throw new InvalidOperationException("无法准备恢复存档。");
+        Validate(DirectoryPath);
+        ResetCaches();
+        loading = -1;
+        loadingSession = Net.ServerEntityManager;
+        enteredLoadingWorld = false;
+        SavesystemPatch.savedatapathreplacement = DirectoryPath;
     }
 
     static void PrepareLoadSlot(int slot) {
@@ -151,6 +163,11 @@ internal static class SaveSlots {
         loadingSession = Net.ServerEntityManager;
         enteredLoadingWorld = false;
         SavesystemPatch.savedatapathreplacement = DirectoryPath;
+    }
+    internal static void PrepareDedicatedLoad(int slot) {
+        if (!Net.IsDedicatedServer || !DedicatedServer.AuthorizingRun)
+            throw new InvalidOperationException("Dedicated load must be requested by its operator.");
+        PrepareLoadSlot(slot);
     }
     internal static void ApplyPreparedSettings() {
         var settings = ReadRunSettings(ReadRoot(DirectoryPath));
@@ -166,7 +183,11 @@ internal static class SaveSlots {
 
     internal static void LoadCompleted(bool success) {
         if (!Enabled || loading == 0) return;
-        if (success) { RememberActive(loading); log.l($"SLOTS: load completed slot={loading}"); }
+        if (success) {
+            if (loading > 0) RememberActive(loading);
+            LobbyHostTransfer.TransferredLoadCompleted(loading);
+            log.l($"SLOTS: load completed slot={loading}");
+        }
         else Report("槽位读档未完整完成，未更改当前槽位。", null);
         loading = 0;
     }

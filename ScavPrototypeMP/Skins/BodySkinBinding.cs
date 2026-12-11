@@ -7,26 +7,49 @@ public sealed class BodySkinBinding : MonoBehaviour {
     private readonly List<SpriteRenderer> _renderers = new List<SpriteRenderer>();
     private IReadOnlyDictionary<string, Sprite> _sprites;
     private IReadOnlyDictionary<string, Sprite> _package;
-    internal bool Wearing(IReadOnlyDictionary<string, Sprite> package) => package != null && ReferenceEquals(_package, package);
+    private FacialExpression _remoteFace;
 
     internal string SetName { get; private set; }
 
+    internal bool MatchesRemote(Body body, IReadOnlyDictionary<string, Sprite> package, string name, FacialExpression face) {
+        if (!ReferenceEquals(_package, package) || _remoteFace != face || face == null ||
+            SetName != (name ?? "") || _replacers.Count != _renderers.Count)
+            return false;
+
+        int index = 0;
+        foreach (var renderer in SkinArt.BodyRenderers(body)) {
+            if (renderer == null) continue;
+            if (index >= _renderers.Count || _renderers[index] != renderer)
+                return false;
+            var replacer = _replacers[index++];
+            if (replacer == null || !replacer.Active || !ReferenceEquals(replacer.Sprites, _sprites))
+                return false;
+        }
+        return index == _renderers.Count;
+    }
+
     internal void Bind(Body body, IReadOnlyDictionary<string, Sprite> sprites, string setName) => Bind(body, sprites, setName, sprites);
 
-    internal void Bind(Body body, IReadOnlyDictionary<string, Sprite> sprites, string setName, IReadOnlyDictionary<string, Sprite> package) {
+    internal void Bind(Body body, IReadOnlyDictionary<string, Sprite> sprites, string setName,
+        IReadOnlyDictionary<string, Sprite> package, FacialExpression remoteFace = null) {
         if (body == null) {
             return;
         }
 
         _package = package ?? sprites;
+        _remoteFace = remoteFace;
         SetName = setName ?? "";
         if (!MpBody.CanApply(body) && SkinTrace.UsesLocalSprites(sprites))
             SkinTrace.Problem("bind-local-onto-remote " + body.GetInstanceID(), "set=" + SetName
                 + " net=" + MpBody.GetNetworkIdForBody(body) + " " + SkinTrace.BodyState(body));
 
         _renderers.Clear();
-        foreach (SpriteRenderer renderer in body.GetComponentsInChildren<SpriteRenderer>(true)) {
-            _renderers.Add(renderer);
+        foreach (SpriteRenderer renderer in SkinArt.BodyRenderers(body)) {
+            // A destroyed limb leaves a null in the enumerator. Counting it made
+            // MatchesRemote compare N renderers with N-1 replacers forever, so the
+            // same remote skin was fully rebound on every retry.
+            if (renderer != null)
+                _renderers.Add(renderer);
         }
 
         _sprites = sprites;
@@ -41,7 +64,7 @@ public sealed class BodySkinBinding : MonoBehaviour {
     internal void Apply() {
         foreach (SkinSpriteReplacer replacer in _replacers) {
             if (replacer != null) {
-                replacer.Restore();
+                replacer.Detach();
             }
         }
         _replacers.Clear();
@@ -55,12 +78,12 @@ public sealed class BodySkinBinding : MonoBehaviour {
         System.Text.StringBuilder missedNames = new System.Text.StringBuilder();
         Body body = GetComponent<Body>();
         foreach (SpriteRenderer renderer in _renderers) {
-            if (renderer == null || renderer.sprite == null) {
+            if (renderer == null) {
                 continue;
             }
 
-            string before = renderer.sprite.name;
-            SkinSpriteReplacer replacer = SkinSpriteReplacer.Attach(renderer, _sprites);
+            string before = renderer.sprite != null ? renderer.sprite.name : "";
+            SkinSpriteReplacer replacer = SkinSpriteReplacer.Attach(renderer, _sprites, body);
             replacer.Apply();
             _replacers.Add(replacer);
             string after = renderer.sprite != null ? renderer.sprite.name : "-";
@@ -84,18 +107,28 @@ public sealed class BodySkinBinding : MonoBehaviour {
             + " " + SkinTrace.BodyState(body));
     }
 
+    internal bool RefreshFacing() {
+        if (_sprites == null)
+            return false;
+        Body body = GetComponent<Body>();
+        foreach (SpriteRenderer renderer in _renderers)
+            SkinArt.RefreshRenderer(renderer, body);
+        return true;
+    }
+
     internal void Reset() {
         foreach (SkinSpriteReplacer replacer in _replacers) {
             if (replacer == null) {
                 continue;
             }
 
-            replacer.Restore();
-            Destroy(replacer);
+            replacer.Detach();
         }
         _replacers.Clear();
+        _renderers.Clear();
         _sprites = null;
         _package = null;
+        _remoteFace = null;
     }
 
     private void OnDestroy() => Reset();

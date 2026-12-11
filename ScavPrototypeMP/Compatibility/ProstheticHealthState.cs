@@ -54,6 +54,8 @@ internal unsafe struct ProstheticHealthState {
             if (sprite != null) limb.mat.SetTexture("_OverlayTex", sprite.texture);
             limb.mat.SetFloat("_OverlayVis", sprite != null ? 1f : 0f);
         }
+        if (old.hasProsthetic != info.hasProsthetic)
+            SkinArt.RefreshRig(limb.body);
     }
 }
 #endif

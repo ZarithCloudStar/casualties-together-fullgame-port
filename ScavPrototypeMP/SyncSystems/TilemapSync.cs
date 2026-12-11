@@ -408,8 +408,8 @@ else
 {
 //SERVER
 
-var plrblockpositions = new List<Vector2Int>();
-
+var regions = new Dictionary<knetid, HashSet<Vector2UInt8>>();
+var syncchunks = new HashSet<Vector2UInt8>();
 
 foreach (var plr in ScavPlayer.AllPlayers) {
 if (plr.IsLocal || !plr.body || !plr.body.alive) {
@@ -419,19 +419,37 @@ continue;
 var plredgepos = plr.pos - new Vector2 (FLUIDCHUNKSIZE*0.5f, FLUIDCHUNKSIZE * 0.5f) ;
 
 var bp = WorldGeneration.world.WorldToBlockPos(plredgepos);
-plrblockpositions.Add(bp);
+var set = new HashSet<Vector2UInt8>();
+AddFluidRegion(set, bp);
 
 if (!plr.body.inWater && plr.body.liquidSlipTime <= 0 && plr.body.liquidRagdollBar >= 1 && plr.body.liquidDrinkTime <= 0) {
 // synchronize the chunk under player, just so clients cant fall into schizo water, like waterbucket clutching except way harder and rarer
 var bpunder = WorldGeneration.world.WorldToBlockPos(plredgepos + new Vector2(0,-(float)FLUIDCHUNKSIZE));
-plrblockpositions.Add(bpunder);
+AddFluidRegion(set, bpunder);
 }
+
+regions[plr.playerId] = set;
+syncchunks.UnionWith(set);
 }
 
 
-if (plrblockpositions.Count > 0)  {
-HashSet<Vector2UInt8> syncchunks = new();
-foreach (var chunk in plrblockpositions) {
+if (syncchunks.Count > 0) {
+if (_fluid_chunksync_counter >= syncchunks.Count) {
+_fluid_chunksync_counter = 0;
+}
+
+var curcenterpos = syncchunks.ElementAt(_fluid_chunksync_counter);
+
+_fluid_chunksync_counter++;
+
+var writer = _Server_PackFluidChunk(curcenterpos);
+foreach (var region in regions) {
+if (region.Value.Contains(curcenterpos))
+Net.Server_SendTo(DeliveryMethod.Unreliable, writer, region.Key);
+}
+}
+
+static void AddFluidRegion(HashSet<Vector2UInt8> set, Vector2Int chunk) {
 var p = new Vector2Int(
 (int)(chunk.x / SYNCCHUNK_TILESIZE),
 (int)(chunk.y / SYNCCHUNK_TILESIZE)
@@ -443,23 +461,9 @@ np.Clamp(
 new Vector2Int(0, 0),
 new Vector2Int(SYNCCHUNK_DIMENSION-1, SYNCCHUNK_DIMENSION-1)
 );
-syncchunks.Add((Vector2UInt8)np);
+set.Add((Vector2UInt8)np);
 }
 }
-}
-
-
-if (_fluid_chunksync_counter >= syncchunks.Count) {
-_fluid_chunksync_counter = 0;
-}
-
-var curcenterpos = syncchunks.ElementAt(_fluid_chunksync_counter);
-
-_fluid_chunksync_counter++;
-
-var writer = _Server_PackFluidChunk(curcenterpos);
-Net.Server_SendToClients( DeliveryMethod.Unreliable, writer, ServerMain.AllClientIdsExceptHost);
-
 }
 }
 

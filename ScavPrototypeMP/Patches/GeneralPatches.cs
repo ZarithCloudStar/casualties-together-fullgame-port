@@ -395,6 +395,8 @@ static class Sound_Play_MultiplayerPatch {
     public static float nontwoDimensionalvolumemultiplier = 1.5f;
 
     static bool Prefix(ref string clip, ref Vector2 pos, ref bool twoDimensional, ref bool pitchShift, ref Transform follow, ref float volume, float pitch, bool noReverb, bool ignoreMixer) {
+        if (MiningImpactAudio.ConsumeRepeat(clip, pos))
+            return false;
 
         if (force) {
             force = false;
@@ -444,10 +446,14 @@ static class Sound_Play_MultiplayerPatch {
             // position is already provided
             twoDimensional = false;
         } else if (WorldGeneration_CreateExplosion_MultiplayerPatch.is_inside_CreateExplosion && WorldGeneration_CreateExplosion_MultiplayerPatch.last_explosion_params != null && WorldGeneration_CreateExplosion_MultiplayerPatch.last_explosion_params.sound == clip) {
-            pos = Vector2.LerpUnclamped(WorldGeneration_CreateExplosion_MultiplayerPatch.last_explosion_params.position, Camera.main.transform.position, 0.8f);
+            var camera = Camera.main;
+            if (camera == null) return true;
+            pos = Vector2.LerpUnclamped(WorldGeneration_CreateExplosion_MultiplayerPatch.last_explosion_params.position, camera.transform.position, 0.8f);
             twoDimensional = false;
         } else if (clip == "fireworkpop") {
-            var campos = Camera.main.transform.position;
+            var camera = Camera.main;
+            if (camera == null) return true;
+            var campos = camera.transform.position;
             if (pos.y > campos.y) {
                 pos = new Vector2(Mathf.Lerp(pos.x, campos.x, 0.7f), Mathf.Lerp(pos.y, campos.y, 0.87f));
             }
@@ -488,6 +494,9 @@ static class Sound_Play2_MultiplayerPatch {
             return false;
         }
 
+        var camera = Camera.main;
+        if (camera == null) return true;
+        var cameraPosition = camera.transform.position;
         var og_twoDimensional = twoDimensional;
 
         if (twoDimensional) {
@@ -504,12 +513,12 @@ static class Sound_Play2_MultiplayerPatch {
             ) {
                 // position is already provided
 
-                if (GunScript_Update_MultiplayerPatch.current_executing_gun.TryGetComponent(out TrackerGunScript gst) && gst.body.IsBodyLocal()) {
+                if (GunScript_Update_MultiplayerPatch.current_executing_gun.TryGetComponent(out TrackerGunScript gst) && gst.body != null && gst.body.IsBodyLocal()) {
 
                     twoDimensional = true; // since the body is local, hear this in its full form ig
                 } else {
                     if (clip.name.EndsWith("shot")) {
-                        pos = Vector2.LerpUnclamped(GunScript_Update_MultiplayerPatch.current_executing_gun.transform.position, Camera.main.transform.position, 0.3f);
+                        pos = Vector2.LerpUnclamped(GunScript_Update_MultiplayerPatch.current_executing_gun.transform.position, cameraPosition, 0.3f);
                     }
                     twoDimensional = false;
                 }
@@ -518,10 +527,12 @@ static class Sound_Play2_MultiplayerPatch {
                 return true;
             }
         } else {
-            if (Util.IsInWorld()) {
-                var pant = PlayerCamera.main.body.GetPantSound();
-                if (pant.barkSounds.Contains(clip)) {
-                    pos = Vector2.LerpUnclamped(pos, Camera.main.transform.position, 0.7f);
+            var playerCamera = PlayerCamera.main;
+            var body = playerCamera != null ? playerCamera.body : null;
+            if (body != null && Util.IsInWorld()) {
+                var pant = body.GetPantSound();
+                if (pant != null && pant.barkSounds != null && pant.barkSounds.Contains(clip)) {
+                    pos = Vector2.LerpUnclamped(pos, cameraPosition, 0.7f);
                     twoDimensional = false;
                 }
             }
@@ -532,7 +543,7 @@ static class Sound_Play2_MultiplayerPatch {
         var should_be_less_dist = true;
 
         if (should_be_less_dist) {
-            var dist = KM.DistanceSqr(pos, Camera.main.transform.position);
+            var dist = KM.DistanceSqr(pos, cameraPosition);
             var volscale =
               1f;
 
@@ -541,7 +552,7 @@ static class Sound_Play2_MultiplayerPatch {
             }
 
             if (dist < default_max_range_sqr) {
-                pos = Vector2.LerpUnclamped(pos, Camera.main.transform.position, 0.3f);
+                pos = Vector2.LerpUnclamped(pos, cameraPosition, 0.3f);
 
                 var s = Play(clip, pos, twoDimensional, pitchShift, follow, volume * volscale, pitch, noReverb, ignoreMixer);
 

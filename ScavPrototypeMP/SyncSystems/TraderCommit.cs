@@ -555,12 +555,10 @@ internal static class TraderCommit {
         if (!ItemSync.CheckIfBodyReachThisItem(itemsi, actor) || (trader.reputation < 30f)) {
             return;
         }
-#if FULLGAME
-        // full marks many shared mats untradeable. stock roll already skips them; sell must too.
-        if (itemsi.item.Stats != null && itemsi.item.Stats.untradeable) {
-            return;
-        }
-#endif
+        // Vanilla GiveItem has no untradeable check: untradeable only keeps an
+        // item out of the merchant's generated stock. Do not block a player's
+        // sale here; liquid containers such as a filled minibarrel are legal
+        // trade goods even though their base value is zero.
         trader.GiveItem(itemsi.item);
     }
 

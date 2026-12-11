@@ -1,18 +1,24 @@
 using System;
 using System.Collections;
-using HarmonyLib;
+using System.Reflection;
 
 namespace Together;
 
 internal static class CuCacheWarm {
     internal static IEnumerator BeforeWorldGeneration() {
-        // CUCoreLib may finish loading after Together. Let all plugin Start methods run.
+        // Give CUCoreLib and the other plugins their first Start before loading prefabs.
         yield return null;
         if (WorldGeneration.world != null && WorldGeneration.world.generatingWorld) yield break;
 
-        var cache = AccessTools.TypeByName("CUCoreLib.Helpers.ResourceCache");
-        var init = cache == null ? null : AccessTools.Method(cache, "TryInitialize", Type.EmptyTypes);
-        if (init == null) yield break;
+        var core = CuCoreRuntime.Assembly;
+        if (core == null) yield break;
+        var cache = core.GetType("CUCoreLib.Helpers.ResourceCache", false);
+        var init = cache?.GetMethod("TryInitialize", BindingFlags.Public | BindingFlags.Static,
+            null, Type.EmptyTypes, null);
+        if (init == null) {
+            log.warn("CUCoreLib ResourceCache.TryInitialize was not found.");
+            yield break;
+        }
 
         try {
             init.Invoke(null, null);

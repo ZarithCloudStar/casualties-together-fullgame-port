@@ -21,6 +21,7 @@ internal static class SessionLogGame {
             try {
                 if (Path.IsPathRooted(Paths.GameRootPath)) folder = Path.Combine(Paths.GameRootPath, "logs");
             } catch { }
+            if (DedicatedServer.Active) folder = fallbackFolder = Path.Combine(DedicatedServer.Root, "logs");
             SessionLog.Start(folder ?? fallbackFolder, Path.Combine(Paths.BepInExRootPath, "LogOutput.log"),
                 $"local={DateTimeOffset.Now:O}\nutc={DateTime.UtcNow:O}\nUPDATE_VERSION={BuildInfo.UPDATE_VERSION}" +
                 $"\nFULL_VERSION_TAG={protocol}\nbuild={KSteam.GetModBuildTag()}\ngame={Application.version}" +
@@ -68,6 +69,9 @@ internal static class SessionLogGame {
             if (view != null) SessionLog.Event("MEDICAL PANEL", $"open={view.gameObject.activeSelf} body={view.body?.name}");
         } catch { }
     }
+
+    internal static void MedicalChatAction(MedicalChat.Action action) =>
+        SessionLog.Event("MEDICAL CHAT ACTION", action.ToString());
 
     internal static void ObserveMedicalPanel(WoundView view) {
         try {

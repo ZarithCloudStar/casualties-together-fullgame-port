@@ -10,12 +10,19 @@ internal sealed class SkinCheckResult {
     internal int BodyCount;
     internal int HeadCount;
     internal int WoundViewCount;
+    internal int ItemCount;
 
     internal bool Ok => Errors.Count == 0;
-    internal int TotalCount => BodyCount + HeadCount + WoundViewCount;
+    internal int TotalCount => BodyCount + HeadCount + WoundViewCount + ItemCount;
 }
 
 internal static class SkinImporter {
+    internal static bool InstallCatalog(byte[] bytes, string slot, int species, out string error) {
+        if (!SkinEditorArtwork.TryReadPayload(bytes, species, out _, out error))
+            return false;
+        return SkinCatalogSlot.Replace(bytes, slot, species, out error);
+    }
+
     internal static readonly HashSet<string> BodyNames = new HashSet<string>(StringComparer.Ordinal)
     {
         "experimentCrus",
@@ -39,6 +46,8 @@ internal static class SkinImporter {
         "experimentEyeHalfClosedBack",
         "experimentEyeHappy",
         "experimentEyeLookBack",
+        "experimentEyeLockedIn",
+        "experimentEyeLockedInBack",
         "experimentEyeOpen",
         "experimentEyePanic",
         "experimentEyeSad",
@@ -115,6 +124,16 @@ internal static class SkinImporter {
             && (KnownNames.Contains(name) || WoundViewNames.Contains(name) || SpeciesLiveNames.Contains(name));
     }
 
+    internal static bool IsPackageName(string folder, string name, bool supportsLeft) {
+        if (folder == SkinArt.ItemsFolder)
+            return SkinArtworkNames.IsItem(name);
+        if (!SkinArt.IsLeft(name))
+            return IsPackableSpriteName(name);
+        string right = SkinArt.BaseName(name);
+        return supportsLeft && (folder == "Body" || folder == "Head") &&
+            IsPackableSpriteName(right) && !WoundViewNames.Contains(right);
+    }
+
     // A decoded PNG is source art. Tail pivot and PPU are set against the
     // target body's stock renderer when either a local or a received skin binds.
     internal static Sprite CreateSourceSprite(Texture2D texture, string name) {
@@ -147,7 +166,8 @@ internal static class SkinImporter {
             return result;
         }
 
-        if (!Directory.Exists(sourceDir)) {
+        string editor = SkinEditorArtwork.Find(sourceDir);
+        if (!Directory.Exists(sourceDir) && editor == null) {
             result.Errors.Add(SkinLocale.T("Folder not found: ", "找不到文件夹：") + sourceDir);
             return result;
         }
@@ -155,18 +175,38 @@ internal static class SkinImporter {
         string bodyDir = Path.Combine(sourceDir, "Body");
         string headDir = Path.Combine(sourceDir, "Head");
         string woundViewDir = Path.Combine(sourceDir, "WoundView");
+        string itemsDir = Path.Combine(sourceDir, SkinArt.ItemsFolder);
         bool hasBody = Directory.Exists(bodyDir);
         bool hasHead = Directory.Exists(headDir);
         bool hasWoundView = Directory.Exists(woundViewDir);
 
-        if (!hasBody && !hasHead && !hasWoundView) {
-            result.Errors.Add(SkinLocale.T("The folder must contain a Body, Head, or WoundView subfolder.", "文件夹必须包含 Body、Head 或 WoundView 子目录。"));
+        if (!hasBody && !hasHead && !hasWoundView && !Directory.Exists(itemsDir) && editor == null) {
+            result.Errors.Add(SkinLocale.T("Expected Body, Head, WoundView, Items, or skin.json.", "需要 Body、Head、WoundView、Items 或 skin.json。"));
             return result;
         }
 
         string targetRoot = TargetSlot(slot);
-        if (SamePath(sourceDir, targetRoot)) {
+        if (SamePath(Directory.Exists(sourceDir) ? sourceDir : Path.GetDirectoryName(sourceDir), targetRoot)) {
             result.Errors.Add(SkinLocale.T("The source folder is the target slot. Choose a different folder.", "来源文件夹与目标槽位相同，请选择其他文件夹。"));
+            return result;
+        }
+
+        if (editor != null) {
+            if (!SkinEditorArtwork.TryRead(editor, species < 0 ? SpriteReplacerPlugin.ActiveSpecies : species,
+                out var art, out var error)) {
+                result.Errors.Add(error);
+                return result;
+            }
+            result.BodyCount = art.Keys.Count(p => p.StartsWith("Body/", StringComparison.Ordinal));
+            result.HeadCount = art.Keys.Count(p => p.StartsWith("Head/", StringComparison.Ordinal));
+            result.WoundViewCount = art.Keys.Count(p => p.StartsWith("WoundView/", StringComparison.Ordinal));
+            result.ItemCount = art.Keys.Count(p => p.StartsWith(SkinArt.ItemsFolder + "/", StringComparison.Ordinal));
+            string adjacent = Path.Combine(Path.GetDirectoryName(editor), SkinArt.ItemsFolder);
+            if (Directory.Exists(adjacent)) {
+                var items = new HashSet<string>(StringComparer.Ordinal);
+                CheckFolder(adjacent, SkinArt.ItemsFolder, slot, null, items, result);
+                result.ItemCount += items.Count(name => !art.ContainsKey(SkinArt.ItemsFolder + "/" + name + ".png"));
+            }
             return result;
         }
 
@@ -186,10 +226,23 @@ internal static class SkinImporter {
             CheckFolder(woundViewDir, "WoundView", slot, WoundViewNames, woundViewSet, result);
         }
 
+        if (Directory.Exists(itemsDir)) {
+            var items = new HashSet<string>(StringComparer.Ordinal);
+            CheckFolder(itemsDir, SkinArt.ItemsFolder, slot, null, items, result);
+            result.ItemCount = items.Count;
+        }
+
         foreach (string name in bodySet) {
             if (headSet.Contains(name)) {
                 result.Errors.Add(SkinLocale.T("Sprite name appears in both Body and Head: ", "Body 和 Head 中存在同名图片：") + name);
             }
+        }
+        foreach (string name in bodySet.Concat(headSet)) {
+            if (!SkinArt.IsLeft(name))
+                continue;
+            string right = SkinArt.BaseName(name);
+            if (!bodySet.Contains(right) && !headSet.Contains(right))
+                result.Warnings.Add(SkinLocale.T("Left sprite needs a matching right sprite: ", "左向图缺少对应的右向图：") + name);
         }
 
         result.BodyCount = bodySet.Count;
@@ -245,32 +298,27 @@ internal static class SkinImporter {
                 backupPath = CreateBackup(targetRoot, slot);
             }
 
-            foreach (string subfolder in new[] { "Body", "Head", "WoundView" }) {
+            string editor = SkinEditorArtwork.Find(sourceDir);
+            string targetEditor = Path.Combine(targetRoot, SkinEditorArtwork.FileName);
+            if (editor != null) {
+                Directory.CreateDirectory(targetRoot);
+                File.Copy(editor, targetEditor, true);
+                string fromItems = Path.Combine(Path.GetDirectoryName(editor), SkinArt.ItemsFolder);
+                string targetItems = Path.Combine(targetRoot, SkinArt.ItemsFolder);
+                if (Directory.Exists(targetItems))
+                    DeletePngAndTxt(targetItems);
+                if (Directory.Exists(fromItems))
+                    CopyKnownPngs(fromItems, targetItems, SkinArt.ItemsFolder);
+                return true;
+            }
+
+            foreach (string subfolder in SkinArt.Folders) {
                 string sourceSub = Path.Combine(sourceDir, subfolder);
                 if (!Directory.Exists(sourceSub)) {
                     continue;
                 }
 
-                string[] pngs = GetPngFiles(sourceSub);
-                if (pngs.Length == 0) {
-                    continue;
-                }
-
-                HashSet<string> allowed = AllowedNamesFor(subfolder);
-                string[] knownPngs = pngs
-                    .Where(png => IsAllowedName(subfolder, allowed, Path.GetFileNameWithoutExtension(png)))
-                    .ToArray();
-                if (knownPngs.Length == 0) {
-                    continue;
-                }
-
-                string targetSub = Path.Combine(targetRoot, subfolder);
-                Directory.CreateDirectory(targetSub);
-                DeletePngAndTxt(targetSub);
-
-                foreach (string png in knownPngs) {
-                    File.Copy(png, Path.Combine(targetSub, Path.GetFileName(png)), true);
-                }
+                CopyKnownPngs(sourceSub, Path.Combine(targetRoot, subfolder), subfolder);
             }
 
             string sourceWoundDir = Path.Combine(sourceDir, "WoundView");
@@ -283,6 +331,8 @@ internal static class SkinImporter {
                 }
             }
 
+            if (File.Exists(targetEditor))
+                File.Delete(targetEditor);
             return true;
         } catch (Exception ex) {
             error = ex.Message;
@@ -295,6 +345,18 @@ internal static class SkinImporter {
             }
             return false;
         }
+    }
+
+    static void CopyKnownPngs(string source, string target, string subfolder) {
+        HashSet<string> allowed = AllowedNamesFor(subfolder);
+        string[] files = GetPngFiles(source).Where(file =>
+            IsAllowedName(subfolder, allowed, Path.GetFileNameWithoutExtension(file))).ToArray();
+        if (files.Length == 0)
+            return;
+        Directory.CreateDirectory(target);
+        DeletePngAndTxt(target);
+        foreach (string file in files)
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
     }
 
     internal static bool PrepareSkinFolder(string sourceDir, string slot, out int movedCount, out string error, int species = -1) {
@@ -311,7 +373,7 @@ internal static class SkinImporter {
 
         string bodyDir = Path.Combine(sourceDir, "Body");
         string headDir = Path.Combine(sourceDir, "Head");
-        if (!Directory.Exists(sourceDir) || !Directory.Exists(bodyDir)) {
+        if (!Directory.Exists(sourceDir) || !Directory.Exists(bodyDir) || SkinEditorArtwork.Find(sourceDir) != null) {
             return true;
         }
 
@@ -327,12 +389,14 @@ internal static class SkinImporter {
 
         List<string> headFiles = new List<string>();
         foreach (string png in GetPngFiles(bodyDir)) {
-            if (HeadNames.Contains(Path.GetFileNameWithoutExtension(png))) {
+            if (IsAllowedName("Head", HeadNames, Path.GetFileNameWithoutExtension(png))) {
                 headFiles.Add(png);
             }
         }
 
         if (headFiles.Count == 0) {
+            if (GetPngFiles(bodyDir).Any(png => SkinArt.IsLeft(Path.GetFileNameWithoutExtension(png))))
+                return true;
             error = SkinLocale.T("No Head folder and no Head sprites in Body. Make a Head folder for the Head PNG files, ", "没有 Head 文件夹，Body 中也没有头部图片。请创建 Head 文件夹并放入头部 PNG，") +
                     "or put them in Body with their exact sprite names.";
             return false;
@@ -396,8 +460,26 @@ internal static class SkinImporter {
         }
     }
 
-    private static bool IsAllowedName(string subfolder, HashSet<string> allowed, string name) =>
-        allowed.Contains(name) || (subfolder == "Body" && SkinTailAlignment.IsTailName(name));
+    private static bool IsAllowedName(string subfolder, HashSet<string> allowed, string name) {
+        if (subfolder == SkinArt.ItemsFolder)
+            return SkinArtworkNames.IsItem(name);
+        if (subfolder == "WoundView")
+            return allowed.Contains(name);
+        string right = SkinArt.BaseName(name);
+        if (allowed.Contains(right) || (subfolder == "Body" && SkinTailAlignment.IsTailName(right)))
+            return true;
+        if (!SpeciesLiveNames.Contains(right) || WoundViewNames.Contains(right))
+            return false;
+        foreach (var species in SkinJsonNames.Species) {
+            int begin = subfolder == "Head" ? 0 : 3;
+            int end = subfolder == "Head" ? 3 : 12;
+            for (int i = begin; i < end; i++) {
+                if (Array.IndexOf(species[i], right) >= 0)
+                    return true;
+            }
+        }
+        return false;
+    }
 
     private static HashSet<string> AllowedNamesFor(string subfolder) {
         if (subfolder == "Body") {
@@ -422,7 +504,7 @@ internal static class SkinImporter {
                 return;
             }
 
-            if (subfolder == "Body" && SkinTailAlignment.IsTailName(name)) {
+            if (subfolder == "Body" && SkinTailAlignment.IsTailName(SkinArt.BaseName(name))) {
                 if (!SkinTailAlignment.HasRoot(tex)) {
                     result.Errors.Add(SkinLocale.T("Tail has no visible pixels (alpha >= 128): ",
                         "尾巴没有可见像素（透明度须至少为 128）：") + name + ".png");
@@ -431,8 +513,11 @@ internal static class SkinImporter {
 
                 Sprite stock = DefaultSpriteExport.GetStockTail(_species < 0 ? SpriteReplacerPlugin.ActiveSpecies : _species);
                 if (stock != null && (stock.rect.width != tex.width || stock.rect.height != tex.height))
-                    result.Warnings.Add(SkinLocale.T("Tail canvas differs from the stock sprite. The rightmost opaque column defines the tail root.",
-                        "尾巴画布尺寸与原版不同。以最右侧不透明像素列的中心作为尾根。"));
+                    result.Warnings.Add(SkinArt.IsLeft(name)
+                        ? SkinLocale.T("Left tail canvas differs from the stock sprite. The leftmost opaque column defines the tail root.",
+                            "左向尾巴画布尺寸与原版不同。以最左侧不透明像素列的中心作为尾根。")
+                        : SkinLocale.T("Tail canvas differs from the stock sprite. The rightmost opaque column defines the tail root.",
+                            "尾巴画布尺寸与原版不同。以最右侧不透明像素列的中心作为尾根。"));
             }
 
             int targetWidth;
@@ -481,7 +566,9 @@ internal static class SkinImporter {
     }
 
     private static bool HasAnyTargetFiles(string targetRoot) {
-        foreach (string subfolder in new[] { "Body", "Head", "WoundView" }) {
+        if (File.Exists(Path.Combine(targetRoot, SkinEditorArtwork.FileName)))
+            return true;
+        foreach (string subfolder in SkinArt.Folders) {
             string path = Path.Combine(targetRoot, subfolder);
             if (Directory.Exists(path) && Directory.GetFiles(path).Length > 0) {
                 return true;
@@ -509,7 +596,10 @@ internal static class SkinImporter {
 
         Directory.CreateDirectory(backup);
 
-        foreach (string subfolder in new[] { "Body", "Head", "WoundView" }) {
+        string editor = Path.Combine(targetRoot, SkinEditorArtwork.FileName);
+        if (File.Exists(editor))
+            File.Copy(editor, Path.Combine(backup, SkinEditorArtwork.FileName));
+        foreach (string subfolder in SkinArt.Folders) {
             string source = Path.Combine(targetRoot, subfolder);
             if (!Directory.Exists(source)) {
                 continue;
@@ -598,7 +688,13 @@ internal static class SkinImporter {
     }
 
     private static void RestoreBackup(string backup, string targetRoot) {
-        foreach (string subfolder in new[] { "Body", "Head", "WoundView" }) {
+        string editor = Path.Combine(targetRoot, SkinEditorArtwork.FileName);
+        string savedEditor = Path.Combine(backup, SkinEditorArtwork.FileName);
+        if (File.Exists(savedEditor))
+            File.Copy(savedEditor, editor, true);
+        else if (File.Exists(editor))
+            File.Delete(editor);
+        foreach (string subfolder in SkinArt.Folders) {
             string source = Path.Combine(backup, subfolder);
             string destination = Path.Combine(targetRoot, subfolder);
 

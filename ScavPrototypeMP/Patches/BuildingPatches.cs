@@ -15,6 +15,7 @@ namespace Together;
 
 
 
+
 [HarmonyPatch(typeof(OilPipeScript), nameof(OilPipeScript.Start))]
 static class OilPipeScript_Start_MultiplayerPatch {
     static void Postfix(OilPipeScript __instance) {
@@ -32,10 +33,13 @@ static class OilPipeScript_Update_MultiplayerPatch {
             return false;
         if (!Net.IsRunning)
             return true;
-        // the lifepod pump is not a synced object. each machine runs its own.
-        // if the host skips it, the next fluid chunk is empty and the client's pool vanishes.
-        if (Net.IsServer && __instance.TryGetComponent(out BuildingEntity building) && building.id == "lifepodpump")
-            return true;
+        if (__instance.TryGetComponent(out BuildingEntity building) && building.id == "lifepodpump") {
+#if FULLGAME
+            return Net.IsServer;
+#else
+            if (Net.IsServer) return true;
+#endif
+        }
         return SharedMain.PositionIsInSimulatedChunk(__instance.transform.position);
     }
 

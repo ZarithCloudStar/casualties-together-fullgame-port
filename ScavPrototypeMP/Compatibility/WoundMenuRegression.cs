@@ -9,11 +9,12 @@ using UnityEngine;
 
 namespace Together;
 
-// Exercise the real IMGUI interaction-menu callback and keep observing after
-// Update/OnGUI/LateUpdate. Only the menu button's click result is injected.
+// Batchmode exercises the same menu action and view bindings without IMGUI.
+// A graphical run also verifies that IMGUI invokes the action.
 internal static class WoundMenuRegression {
     internal static bool Enabled => EndingTestPreferences.Enabled && Environment.GetCommandLineArgs().Contains("--mp-wound-menu-test");
     static bool Diagnosis => Environment.GetCommandLineArgs().Contains("--mp-diagnosis");
+    static bool BindingOnly => Application.isBatchMode;
     static bool starting, running, holdBodies;
     internal static bool ClickPending;
     internal static int Clicks;
@@ -33,8 +34,11 @@ internal static class WoundMenuRegression {
         SteamManager.disableAchievements = true;
         if (holdBodies) foreach (var b in ScavPlayer.BodyToPlayerDict.Keys)
             foreach (var rb in b.GetComponentsInChildren<Rigidbody2D>(true)) rb.constraints = RigidbodyConstraints2D.FreezeAll;
-        if (Net.IsClient && CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
-        if (Net.IsServer && !starting && PreRunScript.instance != null && !CharacterReadyGate.Blocked && ScavPlayer.ClientIdToPlayerDict.Count >= 2) {
+        if (CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
+        if (Net.IsClient && !Util.IsInWorld() && CharacterLobby.LocalPlayerChosen && !CharacterLobby.LocalPlayerReady)
+            CharacterLobby.ToggleReady();
+        if (Net.IsServer && !starting && PreRunScript.instance != null && !CharacterReadyGate.Blocked &&
+            CharacterLobby.HostChosen && CharacterLobby.MissingReadyCount == 0 && ScavPlayer.ClientIdToPlayerDict.Count >= 2) {
             starting = true; PreRunScript.instance.StartRun();
         }
         if (running || !Util.IsWorldGenerated() || ScavPlayer.LocalPlayer?.body == null ||
@@ -79,15 +83,21 @@ internal static class WoundMenuRegression {
         WoundView.view.limbLookingAt = 0;
         UIInGame.StartPlayerInteractionMenu(remote.netBody);
         Check(UIInGame.interaction_menu_target_body == remote.netBody, "right-click menu targets remote player");
-        ClickPending = true;
-        float until = Time.realtimeSinceStartup + 5;
-        while (ClickPending && Time.realtimeSinceStartup < until) yield return null;
-        Check(!ClickPending && Clicks == 1, "inspect-wounds click consumed by real IMGUI menu");
+        if (BindingOnly) {
+            log.l("[wound-menu-test] MANUAL PENDING actual IMGUI click and rendered panel");
+            UIInGame.InspectWoundsFromInteractionMenu();
+        } else {
+            ClickPending = true;
+            float clickDeadline = Time.realtimeSinceStartup + 5;
+            while (ClickPending && Time.realtimeSinceStartup < clickDeadline) yield return null;
+            Check(!ClickPending && Clicks == 1, "inspect-wounds click consumed by real IMGUI menu");
+        }
         Check(PlayerCamera_ToggleWoundView_MultiplayerPatch.IsOpen(), "menu opened wound panel");
         int frames = 0, wrongBody = 0, wrongLimb = 0, wrongSkin = 0, wrongFood = 0, wrongName = 0;
-        until = Time.realtimeSinceStartup + 2;
+        float until = Time.realtimeSinceStartup + 2;
+        object sampleFrame = BindingOnly ? null : new WaitForEndOfFrame();
         while (Time.realtimeSinceStartup < until) {
-            yield return new WaitForEndOfFrame();
+            yield return sampleFrame;
             var view = WoundView.view;
             frames++;
             if (view.body != remote.body) wrongBody++;
@@ -97,29 +107,35 @@ internal static class WoundMenuRegression {
             if (Mathf.Abs(view.foodFill.GetComponent<FilledImagePP>().fillAmount - remote.body.hunger * .01f) > .005f) wrongFood++;
         }
         log.l($"[wound-menu-test] FRAMES side={(Net.IsServer ? "host" : "client")} count={frames} wrongBody={wrongBody} wrongLimb={wrongLimb} wrongSkin={wrongSkin} wrongFood={wrongFood} wrongName={wrongName} view={PlayerCamera_ToggleWoundView_MultiplayerPatch.DescribeBody(WoundView.view.body)} name={WoundView.view.nameText.text} skin={WoundView.view.skinText.text} peerSkin={remote.body.limbs[0].skinHealth:F1}");
-        if (!Diagnosis) Check(frames > 30 && wrongBody == 0 && wrongLimb == 0 && wrongSkin == 0 && wrongFood == 0 && wrongName == 0, "remote name body limbs wounds and health persist across rendered frames");
+        if (!Diagnosis) Check(frames > 30 && wrongBody == 0 && wrongLimb == 0 && wrongSkin == 0 && wrongFood == 0 && wrongName == 0, "remote name, body, limbs, wounds and health stay bound across updates");
         else Check(wrongBody > 0 && wrongLimb > 0, "baseline reproduced delayed reset to owned body");
-        ScreenCapture.CaptureScreenshot(Path.Combine(Folder, Net.IsServer ? "host-menu-panel.png" : "client-menu-panel.png"));
+        if (!BindingOnly) ScreenCapture.CaptureScreenshot(Path.Combine(Folder, Net.IsServer ? "host-menu-panel.png" : "client-menu-panel.png"));
         yield return null;
         PlayerCamera_ToggleWoundView_MultiplayerPatch.CloseHealthPanel(PlayerCamera.main);
         PlayerCamera.main.ToggleWoundView(false);
-        yield return new WaitForEndOfFrame();
+        yield return sampleFrame;
         Check(WoundView.view.body == local.body && PlayerCamera.main.selectedLimb?.body == local.body, "own panel still uses owned body");
         PlayerCamera_ToggleWoundView_MultiplayerPatch.CloseHealthPanel(PlayerCamera.main);
         if (!Diagnosis) {
             UIInGame.StartPlayerInteractionMenu(remote.netBody);
             Check(UIInGame.interaction_menu_target_body == remote.netBody, "reopened right-click menu after own panel");
-            ClickPending = true; until = Time.realtimeSinceStartup + 5;
-            while (ClickPending && Time.realtimeSinceStartup < until) yield return null;
-            Check(!ClickPending && Clicks == 2 && PlayerCamera_ToggleWoundView_MultiplayerPatch.IsOpen(), "second inspect click opens peer panel");
+            if (BindingOnly) {
+                UIInGame.InspectWoundsFromInteractionMenu();
+            } else {
+                ClickPending = true; until = Time.realtimeSinceStartup + 5;
+                while (ClickPending && Time.realtimeSinceStartup < until) yield return null;
+                Check(!ClickPending && Clicks == 2, "second inspect-wounds click consumed");
+            }
+            Check(PlayerCamera_ToggleWoundView_MultiplayerPatch.IsOpen(), "second inspect action opens peer panel");
             for (int i = 0; i < 30; i++) {
-                yield return new WaitForEndOfFrame();
+                yield return sampleFrame;
                 Check(WoundView.view.body == remote.body && WoundView.view.nameText.text == remote.netBody.bodyName &&
                     PlayerCamera.main.selectedLimb?.body == remote.body, "reopened peer panel keeps target frame=" + i);
             }
             PlayerCamera_ToggleWoundView_MultiplayerPatch.CloseHealthPanel(PlayerCamera.main);
         }
-        Signal(Net.IsServer ? "host.done" : "client.done");
+        string side = Net.IsServer ? "host" : "client";
+        Signal(side + (BindingOnly ? ".binding.done" : ".done"));
     }
 }
 [HarmonyPatch(typeof(Plugin), "Update")]

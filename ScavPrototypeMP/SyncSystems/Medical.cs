@@ -534,6 +534,12 @@ public bool sleeping {
 get => pb1[7];
 set => pb1[7] = value;
 }
+#if FULLGAME
+bool eyesHealed {
+get => pb2[4];
+set => pb2[4] = value;
+}
+#endif
 
 
 CharacterSkillsStateSyncPacket skills;
@@ -664,6 +670,10 @@ burpTimer = body.burpTimer;
 bothEyesGone = body.bothEyesGone;
 disfigured = body.disfigured;
 eyeGone = body.eyeGone;
+#if FULLGAME
+eyesHealed = eyeGone && body.GetComponentInChildren<FacialExpression>() is var face && face != null &&
+face.eyeTimeHealed > 350f;
+#endif
 
 triedRollingLastStand = body.triedRollingLastStand;
 succesfullyRolledLastStand = body.succesfullyRolledLastStand;
@@ -820,6 +830,12 @@ limb14.Apply(body.limbs[14]);
 {
 body.clawHealth = clawHealth;
 
+#if FULLGAME
+if ((eyeGone || body.eyeGone) && body.GetComponentInChildren<FacialExpression>() is var face && face != null) {
+if (eyesHealed && face.eyeTimeHealed <= 350f) face.eyeTimeHealed = 500f;
+else if (!eyeGone || !body.eyeGone) face.eyeTimeHealed = 0f;
+}
+#endif
 body.bothEyesGone = bothEyesGone;
 body.disfigured = disfigured;
 body.eyeGone = eyeGone;
@@ -1688,6 +1704,7 @@ var button = CPRButton.GetComponent<UnityEngine.UI.Button>();
 button.onClick.RemoveAllListeners();
 button.onClick.SetPersistentListenerState(0, UnityEngine.Events.UnityEventCallState.Off);
 button.onClick.AddListener(() => {
+if (!TrustPermissions.Permit(ScavPlayer.LocalPlayer?.body, WoundView.view.body, TrustAction.Treatment)) return;
 if (CPRHandler.CheckIfBodyIsNotOkAndNeedCPR(WoundView.view.body) && CPRHandler.IsCPRBeingPerformedOnThisBody_IsMeOrNobody(WoundView.view.body)) {
 #if !RELEASE
 log.l("OPENING CPR !!!");
@@ -2126,6 +2143,7 @@ return false;
 if (__instance.body.allowUseItem) {
 if (__instance.selectedLimb.body.TryGetNetBody(out var pb)) {
 
+if (!TrustPermissions.Permit(__instance.body, pb.body, TrustAction.Treatment)) return false;
 if (log.verbose) log.l($"CLIENT: Sending WoundSpecialAction");
 
 
@@ -2170,6 +2188,7 @@ public static bool DoApplyWoundItemChecks(Body healer, Limb limb, Item item) {
 var healer_is_me = Util.IsBodyLocal(healer);
 var otherbody = limb.body;
 
+if (!TrustPermissions.Permit(healer, otherbody, TrustPermissions.ForLimbItem(item))) return false;
 //OG: PlayerCamera.ApplyWoundItem V5t2
 if (limb.dismembered || !healer.conscious || !item.Stats.ActuallyUsableOnLimb(item)) {
 return false;
@@ -2677,6 +2696,9 @@ public static bool IsRefusingHelp(Body b) {
 return !b.aboveMedicalCutoff && b.conscious;
 }
 
+internal static void LogTreatment(ScavPlayer healer, NetBody target, MedicalChat.Action action) =>
+MedicalChat.Publish(healer, target?.plr, action);
+
 void UpdateCPREffects() {
 if (PlayerCamera.main != null && NetBody.TryGetLocalNetBody(out var locNb)) {
 
@@ -2854,6 +2876,7 @@ var intrdist = SharedMain.max_player_interaction_distance * 2.5f;
 var res = ScavPlayer.TryGetPlayerAndBodyFromClientId(healer_CId, out healersci, out var healerbody) && healerbody.conscious &&
 TryGetNetBodyAndLimb(target_bodyNetId, limb_id, out target_nb, out var targetlimb) &&
 NetObjectRegistry.TryGetSyncInfo(item_syncid, out item_si) && item_si.IsItem() && (item_si.item.Stats.usableOnLimb) &&
+TrustPermissions.Permit(healersci, target_nb.plr, TrustPermissions.ForLimbItem(item_si.item), alert: false) &&
 ItemSync.CheckIfBodyReachThisItem(item_si.item, healerbody, intrdist, false) &&
 Util.DoFullInteractionCheck(healerbody, target_nb.body, false, intrdist, false);
 
@@ -3192,6 +3215,7 @@ ScavPlayer.TryGetPlayerAndBodyFromClientId(clientId, out var healer, out var hea
 target_limb.TryGetNetBodyAndLimbSafe(out var target_pb, out var limb)
 ) {
 var targetbody = target_pb.body;
+if (!TrustPermissions.Permit(healer, target_pb.plr, TrustAction.Treatment)) return;
 if (healerbody != targetbody) {
 if (!KM.DistanceCheck(healer.body, targetbody, SharedMain.max_player_interaction_distance * 1.3f)) {
 return;
@@ -3301,7 +3325,10 @@ Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: Se
 
 MinigameBase_StartMinigame_MultiplayerPatch.ignore_next_mgstart_cuz_its_not_me = !Util.IsBodyLocal(healer.body);
 //OG: PlayerCamera.ApplyWoundItem
-PlayerCamera_ApplyWoundItem_MultiplayerPatch.ForceApplyWoundItem(healer.body, limb, isi.item);
+Item treatmentItem = isi.item;
+float conditionBefore = treatmentItem.condition;
+string category = treatmentItem.Stats.category;
+PlayerCamera_ApplyWoundItem_MultiplayerPatch.ForceApplyWoundItem(healer.body, limb, treatmentItem);
 MinigameBase_StartMinigame_MultiplayerPatch.ignore_next_mgstart_cuz_its_not_me = false;
 
 
@@ -3309,8 +3336,13 @@ MinigameBase_StartMinigame_MultiplayerPatch.ignore_next_mgstart_cuz_its_not_me =
 // prosthetic removal is instant Dismember - force a confirm health push so clients drop the limb promptly
 if (removingProsthetic) {
 ForceHealth(target_nb);
+if (limb.dismembered)
+LogTreatment(healer, target_nb, MedicalChat.Action.ProsthesisRemoval);
 } else {
 Server_QueueSendCharacterHealth(target_nb);
+if ((category == "medical" || category == "drug") &&
+    (treatmentItem == null || treatmentItem.condition < conditionBefore))
+LogTreatment(healer, target_nb, MedicalChat.Action.Treatment);
 }
 }
 

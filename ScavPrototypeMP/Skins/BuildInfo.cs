@@ -1,6 +1,7 @@
 using BepInEx.Logging;
 using System;
 using System.Reflection;
+using Together;
 
 // cucorelib flags are optional. a miss stays a log line.
 internal static class BuildInfo {
@@ -13,7 +14,8 @@ internal static class BuildInfo {
         }
 
         try {
-            Type build = FindType("CUCoreLib.Helpers.GameBuildInfo");
+            var core = CuCoreRuntime.Assembly;
+            Type build = core?.GetType("CUCoreLib.Helpers.GameBuildInfo", false);
             if (build != null) {
                 PropertyInfo full = build.GetProperty("IsFullGame",
                     BindingFlags.Public | BindingFlags.Static);
@@ -24,10 +26,10 @@ internal static class BuildInfo {
             }
 
             if (!Known) {
-                Type utils = FindType("CUCoreLib.Helpers.CUCoreUtils");
-                MethodInfo isDemo = utils?.GetMethod("IsDemo",
-                    BindingFlags.Public | BindingFlags.Static);
-                if (isDemo != null) {
+                Type utils = core?.GetType("CUCoreLib.Helpers.CUCoreUtils", false);
+                MethodInfo isDemo = utils?.GetMethod("IsDemo", BindingFlags.Public | BindingFlags.Static,
+                    null, Type.EmptyTypes, null);
+                if (isDemo?.ReturnType == typeof(bool)) {
                     IsFullGame = !(bool)isDemo.Invoke(null, null);
                     Known = true;
                 }
@@ -38,16 +40,5 @@ internal static class BuildInfo {
 
         string name = Known ? (IsFullGame ? "full game" : "demo") : "unknown";
         log.LogInfo("Game build: " + name + ".");
-    }
-
-    private static Type FindType(string name) {
-        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) {
-            Type type = assembly.GetType(name, false);
-            if (type != null) {
-                return type;
-            }
-        }
-
-        return null;
     }
 }

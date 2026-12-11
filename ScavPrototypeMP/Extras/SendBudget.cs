@@ -21,8 +21,17 @@ internal static class SendBudget
 	{
 		if (entity is not SyncInfo info)
 			return true;
+		// LES acknowledges whole snapshots. If this entity is skipped on the
+		// expiry tick, a peer can acknowledge past its false/0 change without
+		// receiving it. Keep the entity eligible after it stops floating too.
+		if (info.HasPublishedFreshDrop)
+			return true;
 		if (info.tracker != null && (info.tracker.isNearby || info.tracker.IsCrystal()))
 			return true;
+		// Only trust the tracker cache when it still describes this entity. The
+		// direct query stays as the fallback for registration changes.
+		if (info.tracker != null && info.tracker.syncInfo == info && info.tracker.gameObject == info.go)
+			return info.tracker.HeldByBodyCached();
 		if (info.go != null && info.go.transform.parent != null && info.go.transform.parent.GetComponentInParent<Body>() != null)
 			return true;
 		return false;

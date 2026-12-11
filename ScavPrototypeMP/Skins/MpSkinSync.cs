@@ -43,6 +43,7 @@ internal static class MpSkinSync {
     private const string ClearedSignature = "\0cleared";
 
     private static bool _handlers;
+    private static bool _handlerErrorReported;
     private static bool _requested;
     private static bool _resend;
     private static string _lastSharedSlot;
@@ -147,6 +148,19 @@ internal static class MpSkinSync {
             return true;
         }
         return wire == live;
+    }
+
+    internal static IReadOnlyDictionary<string, Sprite> ItemSpritesForBody(Body body) {
+        if (body == null || !SpriteReplacerPlugin.DownloadSkins || !MpBody.IsActive || MpBody.CanApply(body))
+            return null;
+        uint network = MpBody.GetNetworkIdForBody(body);
+        if (network == 0)
+            return null;
+        if (Skins.TryGetValue(network, out var package) && PackageMatchesBody(package, body))
+            return package.ItemSprites;
+        if (Pending.TryGetValue(network, out var pending) && PackageMatchesBody(pending, body))
+            return pending.ItemSprites;
+        return null;
     }
 
     internal static HashSet<string> ColoredWoundSpritesForBody(Body body) {
@@ -289,7 +303,8 @@ internal static class MpSkinSync {
 
         _nextTick = Time.unscaledTime + 0.5f;
 
-        EnsureHandlers();
+        if (!EnsureHandlers()) return;
+        if (DedicatedServer.Active) return;
 
         if (!MpBody.TryGetLocalIds(out uint localNetwork, out uint localPlayer) || localNetwork == 0) {
             return;
@@ -391,7 +406,7 @@ internal static class MpSkinSync {
 
         Pending[network] = package;
         uint player = PlayerIds.TryGetValue(network, out uint id) ? id : 0;
-        if (MpBody.ApplyRemoteSkin(network, player, package.Sprites, package.SetName, package.Species)) {
+        if (MpBody.ApplyRemoteSkin(network, player, package.Sprites, package.SetName, package.Species, faceInitialized: true)) {
             Pending.Remove(network);
             Waiting.Remove(network);
         }
@@ -407,47 +422,31 @@ internal static class MpSkinSync {
         }
     }
 
-    private static void EnsureHandlers() {
-        if (_handlers) {
-            return;
-        }
+    private static bool EnsureHandlers() {
+        if (_handlers) return true;
 
         try {
-            RegisterSenderHandler(FullChannel, OnServerFull);
-            RegisterSenderHandler(RequestChannel, OnServerRequest);
-            RegisterSenderHandler(FetchChannel, OnServerFetch);
+            // The sender-aware overload was internal in 1.1 and became public in 1.2.
+            var method = typeof(MultiplayerBridge).GetMethod("RegisterServerHandler",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
+                new[] { typeof(string), typeof(Func<uint, JToken, JToken>) }, null);
+            if (method == null) throw new MissingMethodException("CUCoreLib sender-aware RegisterServerHandler");
+            var register = (Action<string, Func<uint, JToken, JToken>>)method.CreateDelegate(
+                typeof(Action<string, Func<uint, JToken, JToken>>));
+            register(FullChannel, OnServerFull);
+            register(RequestChannel, OnServerRequest);
+            register(FetchChannel, OnServerFetch);
             MultiplayerApi.RegisterClientHandler(ApplyChannel, OnClientApply);
             MultiplayerApi.RegisterClientHandler(ManifestChannel, OnClientManifest);
             MultiplayerApi.RegisterClientHandler(SkinLock.LockChannel, SkinLock.ApplyRemote);
-            Log("handlers registered.");
+            _handlers = true;
+            Log("sender-aware handlers registered.");
         } catch (Exception ex) {
-            Log("handler registration failed: " + ex);
+            if (!_handlerErrorReported) Log("handler registration failed: " + ex);
+            _handlerErrorReported = true;
         }
 
-        _handlers = true;
-    }
-
-    // sender-aware handler lets the host check the real sender. older cores fall back to the payload id.
-    private static void RegisterSenderHandler(string channel,
-        Func<uint, JToken, JToken> handler) {
-        try {
-            MethodInfo method = typeof(MultiplayerBridge).GetMethod(
-                "RegisterServerHandler",
-                BindingFlags.Static | BindingFlags.NonPublic,
-                null,
-                new[] { typeof(string), typeof(Func<uint, JToken, JToken>) },
-                null);
-            if (method != null) {
-                method.Invoke(null, new object[] { channel, handler });
-                Log("sender-aware handler registered for " + channel + ".");
-                return;
-            }
-        } catch (Exception ex) {
-            Log("sender handler failed for " + channel + ": " + ex.Message);
-        }
-
-        MultiplayerApi.RegisterServerHandler(channel, token => handler(0, token));
-        Log("sender-aware handler missing for " + channel + ". Using the payload client ID.");
+        return _handlers;
     }
 
     private static JToken OnServerFull(uint sender, JToken token) {
@@ -527,6 +526,8 @@ internal static class MpSkinSync {
             if (SpriteReplacerPlugin.DownloadSkins) {
                 MpBody.ApplyRemoteSkin(ownerNetwork, ownerPlayer, package.Sprites, package.SetName,
                     package.Species);
+            } else if (DedicatedServer.Active) {
+                package.Dispose(); // keep the validated ZIP and manifest for relay
             }
 
             MultiplayerApi.Broadcast(ApplyChannel, payload, false, true);
@@ -1022,7 +1023,7 @@ internal static class MpSkinSync {
         Skins[ownerNetwork] = package;
         PlayerIds[ownerNetwork] = ownerPlayer;
         LastContent[ownerPlayer] = package.ContentHash;
-        Pending[ownerNetwork] = package;
+        if (!DedicatedServer.Active) Pending[ownerNetwork] = package;
 
         Release(old);
     }
@@ -1076,6 +1077,7 @@ internal static class MpSkinSync {
     private static void Reset() {
         SkinTrace.ClearProblems();
         _handlers = false;
+        _handlerErrorReported = false;
         _requested = false;
         _resend = false;
         _lastSharedSlot = null;
@@ -1110,7 +1112,7 @@ internal static class MpSkinSync {
     }
 
     private static string CurrentSignature() {
-        return SpriteReplacerPlugin.ActiveSpecies + ":" + SpriteReplacerPlugin.ActiveSlot + ":" + SpriteReplacerPlugin.LoadedSprites.Count;
+        return SpriteReplacerPlugin.ActiveSpecies + ":" + SpriteReplacerPlugin.ActiveSlot + ":" + SpriteReplacerPlugin.LoadedArtCount;
     }
 
     // once a second, send the slot that is selected now. keypresses do not send.
@@ -1121,7 +1123,7 @@ internal static class MpSkinSync {
         }
 
         if (IsDefaultSlot(SpriteReplacerPlugin.ActiveSlot)
-            || SpriteReplacerPlugin.LoadedSprites.Count == 0) {
+            || !SpriteReplacerPlugin.HasLoadedArt) {
             if (!string.Equals(_sentSignature, ClearedSignature, StringComparison.Ordinal)) {
                 _uploadGeneration++;
                 SkinTrace.Event("sample-clear", SkinTrace.Ids(localNetwork, localPlayer)
@@ -1231,13 +1233,14 @@ internal static class MpSkinSync {
 
     private static void Log(string message) {
         // quiet unless something failed or got rejected
-        if (SpriteReplacerPlugin.Log == null || string.IsNullOrEmpty(message)) {
+        var logger = SpriteReplacerPlugin.Log ?? (DedicatedServer.Active ? Plugin.Logger : null);
+        if (logger == null || string.IsNullOrEmpty(message)) {
             return;
         }
         string lower = message.ToLowerInvariant();
         if (lower.Contains("fail") || lower.Contains("reject") || lower.Contains("dropped")
             || lower.Contains("rate limited")) {
-            SpriteReplacerPlugin.Log.LogWarning("[MP skin] " + message);
+            logger.LogWarning("[MP skin] " + message);
         }
     }
 }

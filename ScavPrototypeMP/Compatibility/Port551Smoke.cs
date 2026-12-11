@@ -12,6 +12,7 @@ namespace Together;
 internal static class Port551Smoke {
     static bool loading, running;
     static float readyAt;
+    static bool PhysicsBaseline => Environment.GetCommandLineArgs().Contains("--mp-physics-baseline");
     static string Folder => Path.GetDirectoryName(Environment.GetEnvironmentVariable("CT_ENDING_TEST_SAVE"));
     static string PathOf(string flag) => Path.Combine(Folder, flag);
     static void Mark(string flag) => File.WriteAllText(PathOf(flag), "ready");
@@ -29,7 +30,11 @@ internal static class Port551Smoke {
     internal static void Tick() {
         SteamManager.disableAchievements = true;
         if (Net.IsClient && CharacterLobby.ShouldShowPanel) { ChipState.Choose(true); CharacterLobby.ConfirmPanel(); }
+        if (Net.IsServer && CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
+        if (Net.IsClient && !Util.IsInWorld() && CharacterLobby.LocalPlayerChosen && !CharacterLobby.LocalPlayerReady)
+            CharacterLobby.ToggleReady();
         if (Net.IsServer && Net.IsRunning && !loading && !Util.IsInWorld() && PreRunScript.instance != null &&
+            CharacterLobby.HostChosen && CharacterLobby.MissingReadyCount == 0 &&
             ScavPlayer.ClientIdToPlayerDict.Count >= 2 && !CharacterReadyGate.Blocked) {
             if (readyAt == 0f) readyAt = Time.unscaledTime + 3f;
             if (Time.unscaledTime >= readyAt) { loading = true; PreRunScript.instance.StartRun(); }
@@ -104,6 +109,7 @@ internal static class Port551Smoke {
         yield return Wait(() => File.Exists(PathOf("deny-sent")), "denied heal sent");
         yield return new WaitForSecondsRealtime(1f);
         Check(guest.body.brainHealth < 90f, "unauthorized client heal denied");
+        if (PhysicsBaseline) yield return PhysicsHost(guest);
         Mark("host-complete");
         log.l("[551-smoke] COMPLETE HOST");
     }
@@ -135,8 +141,51 @@ internal static class Port551Smoke {
         w = Net.CreateWriter(NetmsgId.SERVER_PlayerHealRequest);
         Net.Client_Send(DeliveryMethod.ReliableOrdered, w);
         Mark("deny-sent");
+        if (PhysicsBaseline) yield return PhysicsClient(ScavPlayer.LocalPlayer.body);
         yield return Wait(() => File.Exists(PathOf("host-complete")), "host complete");
         log.l("[551-smoke] COMPLETE CLIENT");
+    }
+
+    static IEnumerator PhysicsHost(ScavPlayer guest) {
+        Body body = guest.body;
+        string[] items = { "waterbottle", "bandage" };
+        yield return Wait(() => File.Exists(PathOf("physics-hand-ready")), "guest cleared the throw slot");
+        for (int index = 0; index < items.Length; index++) {
+            var item = Utils.Create(items[index], guest.pos, 0f).GetComponent<Item>();
+            NetObjectRegistry.Server_EnsureItemIsNetworkRegistered(item.gameObject);
+            body.PickUpItem(item, body.handSlot, true);
+            Check(body.GetItem(body.handSlot) == item, "host put fixture item in the guest's hand");
+            Mark("physics-item-" + index);
+            yield return Wait(() => File.Exists(PathOf("physics-released-" + index)) && item.transform.parent == null &&
+                body.GetItem(body.handSlot) != item, index == 0 ? "host observed the guest throw" : "host observed the guest drop");
+        }
+        Mark("physics-ragdoll");
+        yield return Wait(() => File.Exists(PathOf("physics-ragdoll-sent")) && body.IsRagdolling(), "host received guest ragdoll");
+        Limb head = body.limbs[(int)Body.LimbNum.Head];
+        Check(MpBody.IsBodyFullyReady(body) && head.rb != null &&
+            Vector2.Distance(head.rb.position, body.rb.position) < 3f, "remote head stays with the ragdoll body");
+        Mark("physics-ragdoll-done");
+    }
+
+    static IEnumerator PhysicsClient(Body body) {
+        if (body.GetItem(body.handSlot) != null) body.DropItem(body.handSlot);
+        Mark("physics-hand-ready");
+        string[] items = { "waterbottle", "bandage" };
+        for (int index = 0; index < items.Length; index++) {
+            yield return Wait(() => File.Exists(PathOf("physics-item-" + index)) &&
+                body.GetItem(body.handSlot)?.id == items[index], "guest received fixture item in hand");
+            Item item = body.GetItem(body.handSlot);
+            if (index == 0) body.ThrowItem(8f);
+            else body.DropItem(body.handSlot);
+            Check(item.transform.parent == null && body.GetItem(body.handSlot) != item,
+                index == 0 ? "guest throw released the item" : "guest drop released the item");
+            Mark("physics-released-" + index);
+        }
+        yield return Wait(() => File.Exists(PathOf("physics-ragdoll")), "ragdoll signal");
+        body.ForceSwitchDir(!body.isRight);
+        body.Ragdoll();
+        Mark("physics-ragdoll-sent");
+        yield return Wait(() => File.Exists(PathOf("physics-ragdoll-done")), "host observed head/body alignment");
     }
 }
 #endif

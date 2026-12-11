@@ -1,0 +1,56 @@
+Casualties Together 5.5.8preview2 安装说明
+适用：Casualties: Unknown 正式版 1.0.2 / Windows 64 位
+联机协议：V1.0.2_MPv5.5.8preview2
+本包是 CUCoreLib 1.2.0 基线的非正式预览。
+
+【安装】
+1. 完全退出游戏。
+2. 打开 Steam 游戏安装目录，找到 CasualtiesUnknown.exe。
+3. 把本 ZIP 内的全部内容解压到该目录，提示覆盖时选择覆盖。
+   不要只把 ZIP 文件拖进去，也不要额外套一层同名文件夹。
+4. 从 Steam 启动。主菜单出现“多人模式”入口即为加载成功。
+
+【升级】
+1. 退出游戏，先备份整个存档目录（尤其是 mp_save、sp_save）。
+2. 把旧 BepInEx/plugins/Together 整个文件夹移到游戏目录外备份。
+3. 把旧的 CUCoreLib.dll 移到游戏目录外备份。检查 BepInEx/plugins 及其子目录，
+   避免同时留有旧版 DLL。解压本包后，CUCoreLib.dll 应位于 BepInEx/plugins 根目录。
+4. 房主和所有客机必须使用同一个 5.5.8preview2 包。
+   5.5.7preview 和更早的补丁包需要先升级才能互连。
+
+【本包内容】
+- BepInEx 5.4.23.5 与启动依赖
+- Jimmyking-CUCoreLib 1.2.0
+- CasualtiesMP 联机模组
+- 中文说明
+
+游戏本体不包含在本包内。
+
+【本版重点】
+- 基于 5.5.7preview 升级 CUCoreLib 并适配皮肤同步、设置页和掉落。
+- 保留此前版本的修复，包括：
+- 容器/背包继承与物品复制、幽灵物品、新玩家夺舍修复
+- Move 请求/回执物品代次校验
+- 假肢固定材料修复
+- EMP 远程枪械触发、冷冻核心反复爆炸修复
+- 尸体单个部位只采集一次
+- 止痛药批量同步、低心情用药、伤口 relay 视觉、肢体碰撞、Dune 键位
+- 被背负睡眠、单人“未植入芯片”、FarBody
+- 投掷首帧第二快照（缩短客机看到物品开始移动的时间）
+- 睡着/昏迷掉手防穿地
+- 多人设置里的快捷键名称已补齐中文
+
+【已知未解决】
+- 音乐延迟/变调/断音
+- 部分布娃娃 local-owner 首身分离
+- Steam P2P 超时/重连（Remote_Timeout / P2P_Rendezvous）
+- 结构批量预加载已回退：此前批量预加载会造成主机大量对象注册/销毁抖动和掉帧，
+  当前结构和物资箱仍走原版流式注册
+- 投掷第二快照尚未做真实 Steam 房间延迟量化
+
+【注意】
+- 联机以包版本和协议为准，加入前核对双方菜单中的版本标识。
+- 建议首次升级前备份 mp_save 和 sp_save。
+- 如遇联机异常，保留 BepInEx/LogOutput.log 和同屏截图。
+
+

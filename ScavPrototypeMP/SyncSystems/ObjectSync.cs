@@ -206,6 +206,12 @@ public class SyncInfoGameObjectTracker : MonoBehaviour {
         return _held;
     }
 
+    // SendBudget runs this for every dirty SyncInfo and every viewer. Reuse the
+    // parent cache instead of walking GetComponentInParent<Body>() each time.
+    internal bool HeldByBodyCached() {
+        return HeldByBody();
+    }
+
     // bag rows skip the packet when nothing changed. the loose edge still has to see the parent.
     internal void NoteCarry() {
         HeldByBody();
@@ -509,6 +515,21 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
         LostObjects.Add(si);
     }
 
+    static void ForgetDestroyedRegistryEntries(List<KeyValuePair<GameObject, SyncInfo>> entries) {
+        foreach (var entry in entries) {
+            if (!SyncRegistry.TryGetValue(entry.Key, out var info) || !ReferenceEquals(info, entry.Value) ||
+                !SyncRegistry.Remove(entry.Key))
+                continue;
+            if (info == null || info.IsDestroyed || !ReferenceEquals(info.go, entry.Key))
+                continue;
+
+            // A live tracker or another registry entry can still own the same entity.
+            info.RebindMesh();
+            if (ReferenceEquals(info.go, entry.Key))
+                RetainLostObject(info);
+        }
+    }
+
     static void ReleaseUnreferencedLostObjects() {
         if (LostObjects.Count == 0) return;
 
@@ -519,7 +540,7 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
         }
 
         LostObjects.RemoveWhere(si => {
-            if (si.IsDestroyed) return true;
+            if (si.IsDestroyed || si.go != null) return true;
             if (named.Contains(NameKey(si.syncId, si.Version))) return false;
             si.Destroy();
             return true;
@@ -828,15 +849,29 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
                 { // do unregistering
                     int autounregistercount = 0;
                     List<SyncInfo> dropWhole = null;
+                    List<KeyValuePair<GameObject, SyncInfo>> destroyed = null;
 
                     // unregister all items that are out of range of all players
                     foreach (var item in SyncRegistry) {
-                        // parked gear. dropping the tracker cleared go, and the rejoin minted a second id on the same mesh.
-                        if (IsSaveStateItem(item.Key))
+                        GameObject go = item.Key;
+                        if (go == null) {
+                            // Unity considers destroyed objects null, but the dictionary still holds their keys.
+                            (destroyed ??= new()).Add(item);
                             continue;
-                        item.Value.tracker.UpdateDistanceChecks();
+                        }
+                        if (autounregistercount > MAX_REGISTER_BATCH * 3)
+                            continue;
+                        // parked gear. dropping the tracker cleared go, and the rejoin minted a second id on the same mesh.
+                        if (IsSaveStateItem(go))
+                            continue;
+                        var info = item.Value;
+                        var tracker = info?.tracker;
+                        if (info == null || info.IsDestroyed || tracker == null ||
+                            !ReferenceEquals(tracker.gameObject, go) || !ReferenceEquals(tracker.syncInfo, info))
+                            continue;
+                        tracker.UpdateDistanceChecks();
 
-                        if (item.Value.tracker.isFar) {
+                        if (tracker.isFar) {
                             // pack, hotbar, worn. alive or a corpse. the id stays on the mesh.
                             if (InPlayerInventory(item.Key))
                                 continue;
@@ -853,19 +888,17 @@ public class NetObjectRegistry : CasualtiesTogetherSingleton {
 #if !RELEASE
                             log.l($"AUTO UNREGISTERING: {item.Value}");
 #endif
-                            if (item.Value != null && !item.Value.IsDestroyed) {
-                                if (item.Value.go == null)
-                                    item.Value.go = item.Key;
-                                if (dropWhole == null)
-                                    dropWhole = new List<SyncInfo>();
-                                dropWhole.Add(item.Value);
+                            if (info.go == null)
+                                info.go = go;
+                            if (ReferenceEquals(info.go, go)) {
+                                (dropWhole ??= new()).Add(info);
                                 autounregistercount++;
-                                if (autounregistercount > MAX_REGISTER_BATCH * 3) {
-                                    break;
-                                }
                             }
                         }
                     }
+
+                    if (destroyed != null)
+                        ForgetDestroyedRegistryEntries(destroyed);
 
                     if (dropWhole != null) {
                         for (int i = 0; i < dropWhole.Count; i++) {

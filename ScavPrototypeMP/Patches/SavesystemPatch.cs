@@ -26,6 +26,10 @@ public static class SaveSystem_HasSave_MultiplayerPatch {
             force = false;
             return false;
         }
+        if (DedicatedServer.Active) {
+            __result = false; // Dedicated operator chooses the save slot explicitly.
+            return false;
+        }
 #if FULLGAME
         // Keep the single-player continue entry scoped to the SP slot store;
         // MP slots must never light it up outside a room.
@@ -86,6 +90,11 @@ public static class SaveSystem_SaveGame_MultiplayerPatch {
     static bool Prefix() {
         wrote = false;
 #if FULLGAME
+        if (DedicatedServer.Active && !force) {
+            if (Net.IsDedicatedServer && !SavesystemPatch.PreserveSave)
+                DedicatedServer.SaveCheckpoint();
+            return false;
+        }
         if (!force && !CapturingCheckpoint && SaveSlots.Enabled && Net.IsRunning && Net.IsServer && !SavesystemPatch.PreserveSave) {
             try { SaveSlots.SaveVanilla(); } finally { wrote = false; }
             return false;
@@ -193,6 +202,7 @@ public static class SaveSystem_SaveGame_MultiplayerPatch {
                         var poses = PlayerPlacementCheckpoint.Capture();
                         dict["PLRPOS"] = poses.ToDictionary(p => p.Key, p => (p.Value.x, p.Value.y));
                         dict["PLRPOSE"] = poses;
+                        if (midlevel) dict[TpDoors.SaveKey] = TpDoors.Capture();
                         var recipeIntel = RecipeProgress.CaptureForSave();
                         if (recipeIntel != null) dict["RECIPES"] = recipeIntel;
 #endif
@@ -317,7 +327,7 @@ public static class SaveSystem_LoadGame_MultiplayerPatch {
         if (!force) {
             var OG_LOCAL_BODY = Util.GetLocalBody();
             SavesystemPatch.savedatapathreplacement = SavesystemPatch.GetTheOnePersistentDataPathWithSaveFile();
-            PlayerCamera.main.body = OG_LOCAL_BODY;
+            if (!DedicatedServer.Active) PlayerCamera.main.body = OG_LOCAL_BODY;
 
         }
 
@@ -390,7 +400,7 @@ public static class SaveSystem_LoadGame_MultiplayerPatch {
             if (!Net.IsRunning) return;
 
             SavesystemPatch.savedatapathreplacement = SavesystemPatch.mpsavefolder;
-            var OG_LOCAL_BODY = Util.GetLocalBody();
+            var OG_LOCAL_BODY = DedicatedServer.Active ? PlayerCamera.main?.body : Util.GetLocalBody();
             try {
 
                 var mpsavedir = SavesystemPatch.mpsavefolder;
@@ -423,6 +433,7 @@ public static class SaveSystem_LoadGame_MultiplayerPatch {
                                 if (MIDLEVEL) {
 #if FULLGAME
                                     SavedLayerModifier.Queue(world, jObject);
+                                    TpDoors.QueueLoad(world, jObject[TpDoors.SaveKey]);
 #else
                                     var MODIFIER = jObject.Value<int?>("MODIFIER") ?? -1;
                                     if ((uint)MODIFIER < (uint)LayerModifier.availableModifiers.Length) {
@@ -617,7 +628,7 @@ public static class PreRunScript_Start_MultiplayerPatch {
 #if FULLGAME
         // The menu scene is the end of any loaded-run session; release the SP
         // load latch so the Continue preview uses the published slots.
-        if (!Net.IsRunning) SpSaveSlots.OnMenuStart();
+        if (!Net.IsRunning && !DedicatedServer.Active) SpSaveSlots.OnMenuStart();
 #endif
         // GetTheOne... is mode-aware: SP slots/preview outside a room, MP slots
         // inside one, vanilla root when the corresponding store is empty.
@@ -636,6 +647,7 @@ public static class SavesystemPatch {
     const string _mpsavefolder_name = "mp_save";
     public static string MultiplayerSaveRoot {
         get {
+            if (DedicatedServer.Active) return Path.Combine(DedicatedServer.Root, _mpsavefolder_name);
 #if FULLGAME && TESTING
             // Keep opt-in integration fixtures away from the user's real run.
             string fixture = Environment.GetEnvironmentVariable("CT_ENDING_TEST_SAVE");
@@ -653,7 +665,7 @@ public static class SavesystemPatch {
             return MultiplayerSaveRoot;
         }
     }
-    public static string vanillasavefolder => Application.persistentDataPath;
+    public static string vanillasavefolder => DedicatedServer.Active ? MultiplayerSaveRoot : Application.persistentDataPath;
     public const string mpsaveheaderfile = "mp_rules.json";
 
     public static string ReplacementFor_Application_persistentDataPath() {
@@ -686,7 +698,7 @@ public static class SavesystemPatch {
 
     public static void UpdatePersistentDataPathCuzMultiplayer() {
         SavesystemPatch.savedatapathreplacement = SavesystemPatch.GetTheOnePersistentDataPathWithSaveFile();
-        if (Util.IsInMainMenu()) RefreshMainMenuSavePreview();
+        if (Util.IsInMainMenu() && !DedicatedServer.Active) RefreshMainMenuSavePreview();
     }
 
     // The vanilla PreRunScript.Start body is transpiled to read this directory.
@@ -724,6 +736,7 @@ public static class SavesystemPatch {
     }
 
     internal static string GetTheOnePersistentDataPathWithSaveFile() {
+        if (DedicatedServer.Active) return mpsavefolder;
 
 #if FULLGAME
         if (Net.IsRunning) {
@@ -746,6 +759,7 @@ public static class SavesystemPatch {
         return Application.persistentDataPath;
     }
     internal static string GetPersistentDataPathToSave() {
+        if (DedicatedServer.Active) return mpsavefolder;
 
         if (Net.IsRunning) {
             return mpsavefolder;

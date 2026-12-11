@@ -17,6 +17,7 @@ static Dictionary<string, Sprite> _cachedSprites = new();
 
 
 public readonly static string AssetsPrefix = "Together.assets.";
+internal static string ExternalAssetsDirectory => Path.Combine(BepInEx.Paths.PluginPath, "Together", "assets");
 
 public static byte[] ReadResource(string name) {
 if (_cachedResources.TryGetValue(name, out byte[] buf)) {

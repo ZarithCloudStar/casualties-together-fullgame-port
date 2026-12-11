@@ -3,6 +3,7 @@ using System.Linq;
 using CasualtiesTogetherUtils;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace Together;
@@ -28,6 +29,8 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
     private double closeAt;
     private double nextButtonSearch;
     private int buttonSearches;
+    private int releaseInputAfterFrame;
+    private static double quitProtectedUntil;
 #if FULLGAME
     private bool waitForCharacterNotice;
     private bool sawCharacterPanel;
@@ -36,10 +39,18 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
 #endif
     internal static bool SelectingAtExit => instance != null && instance.view == View.Players && instance.atExit;
     internal static bool IsModalOpen => instance != null && instance.canvas != null && instance.canvas.activeInHierarchy;
+    internal static bool QuitProtected => Time.realtimeSinceStartupAsDouble < quitProtectedUntil;
+    internal static bool BlocksClosingInput => IsModalOpen && instance.view == View.Closed;
     private static string T(string key, string fallback) => Lang.Get("host_transfer_" + key, true) ?? fallback;
 
     private void Awake() { instance = this; }
-    private void OnDestroy() { if (canvas != null) Destroy(canvas); if (instance == this) instance = null; }
+    private void OnDestroy() {
+        if (canvas != null) {
+            if (view != View.Closed && canvas.activeInHierarchy) quitProtectedUntil = Time.realtimeSinceStartupAsDouble + 3;
+            Destroy(canvas);
+        }
+        if (instance == this) instance = null;
+    }
     private void OnGUI() {
         if (canvas != null && canvas.activeInHierarchy) UIBullshit.CheckCursorOverlap(new Rect(0, 0, Screen.width, Screen.height));
     }
@@ -110,6 +121,8 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
     }
 
     private void Update() {
+        if (view == View.Closed && canvas != null && Time.frameCount > releaseInputAfterFrame)
+            canvas.SetActive(false);
 #if FULLGAME
         if (waitForCharacterNotice) {
             if (CharacterLobby.ShouldShowPanel) sawCharacterPanel = true;
@@ -132,14 +145,22 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
         if (view == View.Notice && Time.realtimeSinceStartupAsDouble > closeAt) CloseNotice();
         EnsureExitButton();
         if (exitButton != null) {
-            bool supported = Net.IsRunningSteam && Net.IsHost && !SavesystemPatch.PreserveSave && buttonWorld != null && !buttonWorld.doPod && buttonWorld.biomeDepth != 10;
+            bool supported = Net.IsRunningSteam && Net.IsHost && !SavesystemPatch.PreserveSave && !LobbyHostTransfer.InDebugMap && buttonWorld != null && !buttonWorld.doPod && buttonWorld.biomeDepth != 10;
             // Keep the third slot stable after adding it; unsupported contexts
             // disable the button rather than moving the native controls around.
             exitButton.interactable = supported && !LobbyHostTransfer.Busy && ScavPlayer.AllPlayers.Count(p => p != null && !p.IsLocal) > 0;
         }
     }
 
-    private void Close() { view = View.Closed; if (canvas != null) canvas.SetActive(false); }
+    private void Close() {
+        if (view == View.Closed) return;
+        view = View.Closed;
+        quitProtectedUntil = Time.realtimeSinceStartupAsDouble + 3;
+        releaseInputAfterFrame = Time.frameCount + 1;
+        if (panel != null) panel.gameObject.SetActive(false);
+        // The raycast shield stays up through the closing click and the next frame.
+        if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
+    }
     private void CloseNotice() {
         Close();
 #if FULLGAME
@@ -176,7 +197,7 @@ internal sealed class HostTransferUI : CasualtiesTogetherSingleton {
         }
         else if (view == View.Progress) {
             statusLabel = Label(LobbyHostTransfer.Status, 100, 180, 27);
-            Label(T("keep_open", "Keep your game open until the transfer completes. Every player must reconnect before the expedition can resume."), 302, 120, 23);
+            Label(T("keep_open", "Keep your game open until the transfer completes. Players who miss the reconnect window can return later."), 302, 120, 23);
             AddButton(T("close", "Close this window"), 509, Close);
         }
         else {

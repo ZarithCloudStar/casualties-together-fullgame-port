@@ -220,6 +220,8 @@ ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var giverPlr, out va
 && NetObjectRegistry.TryGetSyncInfo(item, out var si) && si.go != null && si.IsItem()
 ) {
 
+var trustAction = TrustPermissions.ForOfferedItem(si.item);
+if (!TrustPermissions.Permit(giverPlr, target_nb.plr, trustAction)) return;
 if (
 (giver == target_nb || !MedicalSync.IsRefusingHelp(target_nb.body) || si.item.Stats.ignoreDepression)
 && KM.DistanceCheck(giver, target_nb.body, SharedMain.max_player_interaction_distance * 1.6f)
@@ -228,6 +230,8 @@ if (
 && !CombatStuff.ItemIsUsedForAttacking(si.item)
 ) {
 var useItemFunc = () => {
+Item treatment = trustAction is ConsentAction.Inject or ConsentAction.Topical ? si.item : null;
+float conditionBefore = treatment != null ? treatment.condition : 0f;
 if (giver == target_nb && giver.IsLocal) {
 // don't do it
 } else {
@@ -248,10 +252,12 @@ writer.Put(target_person);
 writer.Put(lightState);
 Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: ServerMain.GetListOfClientIdsExceptThisAndHost(clientId));
 // WRITER END;
+if (!ReferenceEquals(treatment, null) && (treatment == null || treatment.condition < conditionBefore))
+MedicalSync.LogTreatment(giverPlr, target_nb, MedicalChat.Action.Treatment);
 };
 
 
-if (Multiplayer.rules.ConsentForFeeding && target_nb != giver && target_nb.body.conscious && target_nb.IsPlayer) {
+if (TrustPermissions.AskBeforeOffer(giverPlr, target_nb.plr, trustAction)) {
 ServerMain.PromptPlayer(target_nb.plr, "FEED_OFFER",
 $"<body:{giver.netId}> <key:plrint_feed_prompt>",
 $"<key:{(
@@ -268,7 +274,8 @@ giverPlr.Server_DoAlertSingle($"<bodyc:{target_nb.netId}> <key:giveitem_noitem>.
 UseAck.Send(clientId, item);
 return;
 }
-if (ItemSync.ConfirmItemOffer(giver, target_nb, si.item)) {
+if (ItemSync.ConfirmItemOffer(giver, target_nb, si.item) &&
+    TrustPermissions.Permit(giverPlr, target_nb.plr, trustAction)) {
 useItemFunc();
 
 giverPlr.Server_DoAlertSingle($"<bodyc:{target_nb.netId}> <key:accepted>.");
@@ -872,7 +879,7 @@ return building_dmg;
             BlockDamageAuthority.RecordLocalDamage(damage);
             ushort block = world.GetBlock(pos);
             if (hitSound && block != 0)
-                Sound.Play(world.GetBlockInfo(block).hitsound, world.BlockToWorldPos(world.WorldToBlockPos(pos)));
+                MiningImpactAudio.Predict(world, world.WorldToBlockPos(pos), block);
             return;
         }
         world.DamageBlock(pos, damage, hitSound, bonusMetal);
@@ -1700,7 +1707,7 @@ public bool override_shoot_trajectory = false;
 public Vector2 override_shoot_trajectory_origin = Vector2.left;
 public Vector2 override_shoot_trajectory_direction = Vector2.left;
 
-public bool send_racked_state = false; // queue to send a racked state, set from TryRack
+internal bool replayingShot;
 
 
 // this calls the body getter overrider
@@ -1832,12 +1839,6 @@ hand.rb.rotation += flipped * 0.1f;
 bool _thing_to_emulate_firingPinStruck_only_here = false;
 void Update() {
 if (pbody && pbody.IsLocal) {
-if (send_racked_state) {
-if (og.racked == og.lastRacked) { // its concrete
-Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_PlayerCamera_GunRack, og.racked, true);
-send_racked_state = false;
-}
-}
 //OG: GunScript.Update V5t4
 if (og.firingPinStruck && !_thing_to_emulate_firingPinStruck_only_here) {
 _thing_to_emulate_firingPinStruck_only_here = true;
@@ -1989,7 +1990,7 @@ var gst = __instance.GetOrAddComponent<TrackerGunScript>();
 var shotsPerFire = __instance.shotsPerFire;
 var body = PlayerCamera.main.body;
 if (gst != null) {
-gst.ScanForBody();
+if (!gst.replayingShot) gst.ScanForBody();
 body = gst.body;
 shotsPerFire = gst.shotsPerFire;
 
@@ -2018,12 +2019,12 @@ var gst = gun.GetOrAddComponent<TrackerGunScript>();
 var shotsPerFire = gun.shotsPerFire;
 var body = PlayerCamera.main.body;
 if (gst != null) {
-gst.ScanForBody();
+if (!gst.replayingShot) gst.ScanForBody();
 body = gst.body;
 shotsPerFire = gst.shotsPerFire;
 }
 var npc = body.GetNetBody();
-var islocal = Util.IsBodyLocal(body);
+var islocal = !gst.replayingShot && Util.IsBodyLocal(body);
 
 List<SyncInfo> hitBuildings = new(); // Dynamic buildings and explicitly host-owned combat targets.
 List<Limb> hitLimbs = new();
@@ -2081,7 +2082,6 @@ return false;
 }).ToList();
 
 gst.override_shoot_trajectory = false;
-gst.send_racked_state = true; // idk man, the jamming mechanic will be hard to sync but whatever
 
 
 if (Multiplayer.IsNetworkActiveAndIsClient()) { // server will handle the damage in its validator
@@ -2115,13 +2115,14 @@ if (hitLimbs.Count > 0) log.l($"GUN SHOOT, HIT LIMBS: {String.Join(" ", hitLimbs
 
 
 
+bool observed = GunChamberReplication.TryPredict(gun, out var gunInfo, out var prediction);
 var writer = Net.CreateWriter(NetmsgId.SERVER_PlayerBodyShoot);
 
 writer.Put(Net.ServerTick);
 writer.Put(gst.tracker.syncId);
 writer.Put((Vector2)gun.barrel.position);
 writer.Put((Vector2)(gun.transform.right * rightorleft));
-writer.Put((bool)(gun.racked)); // if it jammed or not
+writer.Put(observed ? GunChamberReplication.ObservedShot : (byte)(gun.racked ? 1 : 0));
 
 
 byte hitlimbsamount = (byte)Math.Min(hitLimbs.Count, 40);
@@ -2138,7 +2139,14 @@ var b = hitBuildings.ElementAt(i);
 writer.Put(b.syncId);
 }
 
+if (!observed) {
 Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
+} else if (prediction.InUpdate) {
+// Fire finishes before the native Update attempts to open the bolt and eject the casing.
+prediction.Shot = writer;
+} else {
+GunChamberReplication.SendShot(gunInfo, gun, writer, prediction);
+}
 
 // WRITER END;
 
@@ -2193,22 +2201,51 @@ return true;
 
 [ServerReceiver((byte)NetmsgId.SERVER_PlayerBodyShoot)]
 static void ServerReceiver__PlayerBodyShoot(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
-reader.Get(out ushort tick);
+reader.Get(out ushort _);
 reader.Get(out knetid gun_syncid);
+reader.Get(out Vector2 gun_barrelpos);
+reader.Get(out Vector2 gun_direction);
+reader.Get(out byte kind);
+if (kind != GunChamberReplication.ObservedShot) {
+if (kind <= 1)
+ProcessShot(clientId, gun_syncid, gun_barrelpos, gun_direction, kind, reader);
+return;
+}
 
+// The shot result is written after the native bolt step. Read the fixed trailer before validating ammunition.
+const int resultBytes = sizeof(byte) + sizeof(uint) + sizeof(byte);
+int hitBytes = reader.AvailableBytes - resultBytes;
+if (hitBytes < 2) return;
+int resultStart = reader.Position + hitBytes;
+var result = new NetDataReader(reader.RawData, resultStart, resultStart + resultBytes);
+result.Get(out byte version);
+result.Get(out uint sequence);
+result.Get(out byte flags);
+if (!GunChamberReplication.TryResolve(clientId, gun_syncid, version, out var player, out var info))
+return;
+byte[] hits = reader.RawData.AsSpan(reader.Position, hitBytes).ToArray();
+GunChamberReplication.InOrder(info, player, sequence,
+    () => ProcessShot(clientId, gun_syncid, gun_barrelpos, gun_direction, flags, new NetDataReader(hits), info, player));
+}
+
+static void ProcessShot(knetid clientId, knetid gun_syncid, Vector2 gun_barrelpos, Vector2 gun_direction,
+    byte flags, NetDataReader reader, SyncInfo expected = null, ScavPlayer expectedPlayer = null) {
+
+if (expected != null && !GunChamberReplication.IsObservedShotResult(flags)) return;
 if (
 Util.IsWorldGenerated() &&
 ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var plr, out var shooter) && shooter.body.conscious &&
-ItemSync.TryGetItemSyncInfo(gun_syncid, out var gun_si) && gun_si.IsGun() && (gun_si.gun.roundsInMag > 0 || gun_si.gun.roundInChamber == RoundInChamber.Round || shooter.IsLocal) &&
+ItemSync.TryGetItemSyncInfo(gun_syncid, out var gun_si) && gun_si.IsGun() &&
+(expected == null || (ReferenceEquals(expected, gun_si) && ReferenceEquals(expectedPlayer, plr) &&
+    !GunChamberReplication.HasOtherHolder(gun_si.gun, shooter.body))) &&
+(gun_si.gun.roundInChamber == RoundInChamber.Round || shooter.IsLocal ||
+    (gun_si.gun.roundsInMag > 0 && (expected == null || gun_si.gun.roundInChamber == RoundInChamber.None))) &&
 ItemSync.CheckIfBodyReachThisItem(gun_si, shooter.body)
 ) {
 var gst = gun_si.go.GetOrAddComponent<TrackerGunScript>();
 gst.body = shooter.body;
 gst.pbody = shooter;
 
-reader.Get(out Vector2 gun_barrelpos);
-reader.Get(out Vector2 gun_direction);
-reader.Get(out bool _new_racked_prob_ignore);
 gun_direction.Normalize();
 
 if (gun_direction == Vector2.zero || !gun_direction.IsFinite()) {
@@ -2290,22 +2327,10 @@ Net.Server_SendToClients(DeliveryMethod.ReliableUnordered, writer, clientIds: Se
 
 // WRITER END;
 
-GunScript_JamChance_MultiplayerPatch.ForceJam = gun_si.gun.racked == false;
-
-// do the visuals (and debuffs for the shooter ) it for the server
+// The host shooter's native Update already owns its chamber. A guest's accepted action commits once here.
 if (!Util.IsBodyLocal(shooter.body)) {
 PlayerBodyShoot_VisualsTypeShit(clientId, gst.si, gun_barrelpos, gun_direction);
-}
-
-GunScript_JamChance_MultiplayerPatch.ForceJam = false;
-
-gun_si.gun.racked = _new_racked_prob_ignore;
-gun_si.gun.lastRacked = false; // gun only shoots if its not racked
-
-if (gun_si.gun.firingMode != FiringMode.Pump) {
-if (_new_racked_prob_ignore) {
-gst.og.gasTime = gun_si.gun.desiredGasTime;
-}
+GunChamberReplication.ApplyShot(gun_si, flags, expected != null);
 }
 
 
@@ -2338,33 +2363,33 @@ static void PlayerBodyShoot_VisualsTypeShit(knetid shooter_clientid, SyncInfo gu
 
 var gun = gun_si.gun;
 var gst = gun_si.go.GetOrAddComponent<TrackerGunScript>();
+if (!ScavPlayer.TryGetPlayerFromClientId(shooter_clientid, out var shooter) || shooter.body == null)
+return;
+gst.body = shooter.body;
 
 gst.override_shoot_trajectory = true;
 gst.override_shoot_trajectory_origin = gun_barrel_origin;
 gst.override_shoot_trajectory_direction = gun_barrel_direction;
 
-// set necessary booleans to force the gun to shoot
-gun.triggerPressed = true;
-gun.firingPinStruck = false;
-
-if (gun.roundInChamber != RoundInChamber.Round) {
-if (gun.roundInChamber == RoundInChamber.Casing) { // force eject the casing , because the gun didnt  jam on their end
-(UnityEngine.Object.Instantiate(Resources.Load("casing"), gun.transform.position, gun.transform.rotation) as GameObject).GetComponent<Rigidbody2D>().velocity = gun.transform.up * 12f;
+// Keep native Fire and the existing hit replay. Update also runs the bolt, which would consume or eject again.
+var chamber = gun.roundInChamber;
+bool racked = gun.racked;
+float gasTime = gun.gasTime;
+var item = gst.item;
+float condition = item.condition;
+gst.replayingShot = true;
+try {
+    gst.ApplyRecoil();
+    Sound.Play("guntrigger", gun.transform.position);
+    gun.Fire();
+} finally {
+    gun.roundInChamber = chamber;
+    gun.racked = racked;
+    gun.gasTime = gasTime;
+    item.condition = condition;
+    gst.replayingShot = false;
+    gst.override_shoot_trajectory = false;
 }
-
-gun.roundInChamber = RoundInChamber.Round;
-gun.roundsInMag--;
-}
-
-gun.lastRacked = false;
-gun.racked = false;
-gun.safe = false;
-
-
-gst.ApplyRecoil();
-
-// force run the update ig
-gun_si.gun.Update();
 
 }
 
@@ -2382,29 +2407,13 @@ return false;
 
 }
 
-// MAKE IT RETURN ALWAYS 0 FOR REMOTE PEERS
 [HarmonyPatch(typeof(GunScript), nameof(GunScript.JamChance))]
 public static class GunScript_JamChance_MultiplayerPatch {
 
-public static bool ForceJam = false; // decided by the client
-
 static void Postfix(GunScript __instance, ref float __result) {
-
-
-var gst = __instance.GetOrAddComponent<TrackerGunScript>();
-if (gst.body.TryGetNetBody(out var nb)) {
-
-if (!nb.IsLocal) {
-if (ForceJam) {
-ForceJam = false;
-__result = 3f; // force it to jam
-} else {
-__result = -1f; // force it to never jam, client handles that
-}
-
-}
-}
-
+    var gst = __instance.GetOrAddComponent<TrackerGunScript>();
+    if (gst.replayingShot)
+        __result = -1f;
 }
 }
 
@@ -2981,12 +2990,74 @@ var tracker = __instance.GetOrAddComponent<TrackerGunScript>();
 [HarmonyPatch(typeof(GunScript), nameof(GunScript.Update))]
 public static class GunScript_Update_MultiplayerPatch {
 public static GunScript current_executing_gun = null;
-static void Prefix(GunScript __instance) {
-current_executing_gun = __instance;
-}
-static void Postfix(GunScript __instance) {
-current_executing_gun = null;
-}
+
+    struct UpdateState {
+        internal GunScript PreviousGun;
+        internal SyncInfo Info;
+        internal GunChamberReplication.Prediction Prediction;
+        internal RoundInChamber Chamber;
+        internal bool BoltOpen, Passive;
+        internal int Magazine;
+        internal float GasTime;
+    }
+
+    static void Prefix(GunScript __instance, out UpdateState __state) {
+        __state = new UpdateState { PreviousGun = current_executing_gun };
+        current_executing_gun = __instance;
+        if (!Net.IsRunning)
+            return;
+
+        __state.Chamber = __instance.roundInChamber;
+        __state.BoltOpen = __instance.lastRacked;
+        if (GunChamberReplication.TryPredict(__instance, out var info, out var prediction)) {
+            __state.Info = info;
+            __state.Prediction = prediction;
+            prediction.InUpdate = true;
+            return;
+        }
+
+        var holder = __instance.GetComponentInParent<Body>();
+        if (Net.IsClient && Util.IsBodyLocal(holder))
+            return;
+        bool remotePlayer = holder != null && holder.TryGetNetBody(out var owner) && owner.IsPlayer && !owner.IsLocal;
+        if (!Net.IsClient && !remotePlayer)
+            return;
+
+        // Keep the native sprite and rack sounds on replicas without running their chamber or gas cycle.
+        __state.Passive = true;
+        __state.Magazine = __instance.roundsInMag;
+        __state.GasTime = Net.IsServer ? __instance.gasTime : -100f;
+        __instance.roundInChamber = RoundInChamber.None;
+        __instance.roundsInMag = 0;
+        __instance.gasTime = -100f;
+        __instance.triggerPressed = false;
+    }
+
+    static void Postfix(GunScript __instance, UpdateState __state) {
+        var prediction = __state.Prediction;
+        if (prediction == null)
+            return;
+        if (prediction.Shot != null)
+            GunChamberReplication.SendShot(__state.Info, __instance, prediction.Shot, prediction);
+        else if (__state.BoltOpen != __instance.lastRacked)
+            GunChamberReplication.SendRack(__state.Info, __instance, prediction, __state.Chamber);
+    }
+
+    static void Finalizer(GunScript __instance, UpdateState __state) {
+        if (__state.Passive) {
+            __instance.roundInChamber = __state.Chamber;
+            __instance.roundsInMag = __state.Magazine;
+            __instance.gasTime = __state.GasTime;
+        }
+        if (__state.Prediction != null) {
+            __state.Prediction.Shot = null;
+            __state.Prediction.InUpdate = false;
+        }
+        current_executing_gun = __state.PreviousGun;
+    }
+
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator il) =>
+        GunChamberReplication.GuardNativeEjection(instructions, il);
 }
 
 
@@ -3007,13 +3078,8 @@ if (UIInGame.SpectatorModeActive) return;
 if (Multiplayer.IsNetworkActiveAndIsClient()) {
 if (ScavPlayer.LocalPlayer.HasGunEquipped(out var gun)) {
 var tracker = gun.GetComponent<SyncInfoGameObjectTracker>();
-if (tracker != null) {
-var gst = gun.GetOrAddComponent<TrackerGunScript>();
-
+if (tracker != null && tracker.syncInfo != null) {
 if (log.verbose) Plugin.log.LogInfo($"local GunRack {tracker.syncInfo}");
-
-gst.send_racked_state = true;
-
 tracker.syncInfo.SetIgnoreTimeForRoundTrip(0.5f);
 }
 }
@@ -3290,15 +3356,16 @@ return item.Stats.HasTag("tool") || item.Stats.HasTag("gun");
 
 [ServerReceiver((byte)NetmsgId.SERVER_PlayerCamera_GunRack)]
 static void ServerReceiver__GunRack(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
-
-reader.Get(out bool racked);
-if (
-ScavPlayer.TryGetPlayerFromClientId(clientId, out var gunner) && gunner.HasGunEquipped(out var gun)
-) {
-gun.racked = racked;
-NetObjectRegistry.SafeNewGO(gun.gameObject);
-}
-
+    reader.Get(out bool racked);
+    // A bare bolt state has no weapon identity or ejection result.
+    if (reader.AvailableBytes != sizeof(ushort) + sizeof(byte) + sizeof(uint) + sizeof(byte))
+        return;
+    reader.Get(out knetid id);
+    reader.Get(out byte version);
+    reader.Get(out uint sequence);
+    reader.Get(out byte transition);
+    if (GunChamberReplication.TryResolve(clientId, id, version, out var player, out var info))
+        GunChamberReplication.InOrder(info, player, sequence, () => GunChamberReplication.ApplyRack(info, player, racked, transition));
 }
 
 

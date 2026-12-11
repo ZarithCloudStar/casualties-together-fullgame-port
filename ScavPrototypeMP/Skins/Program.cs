@@ -76,6 +76,12 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         return SkinSettings.Folder(SkinSettings.experimentSkin);
     }
     public static Dictionary<string, Sprite> LoadedSprites = new Dictionary<string, Sprite>();
+    internal static readonly Dictionary<string, Sprite> LoadedItemSprites = new(StringComparer.Ordinal);
+    static readonly Dictionary<string, Sprite> LoadedLeftSprites = new(StringComparer.Ordinal);
+    static readonly List<Sprite> LocalArt = new();
+    static readonly List<Sprite> RetiredLocalArt = new();
+    internal static bool HasLoadedArt => LoadedSprites.Count != 0 || LoadedItemSprites.Count != 0;
+    internal static int LoadedArtCount => LoadedSprites.Count + LoadedLeftSprites.Count + LoadedItemSprites.Count;
     internal static readonly HashSet<string> ColoredWoundSprites = new HashSet<string>();
     internal static ManualLogSource Log;
 
@@ -99,7 +105,7 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         _backupCountSetting == null ? DefaultBackupCount : Math.Max(0, _backupCountSetting.Value);
 
     internal static bool ShareSkins => _shareSetting == null || _shareSetting.Value;
-    internal static bool DownloadSkins => _downloadSetting == null || _downloadSetting.Value;
+    internal static bool DownloadSkins => !DedicatedServer.Active && (_downloadSetting == null || _downloadSetting.Value);
 
     internal static int MaxSkinCacheMB =>
         _cacheMbSetting == null ? 64 : Math.Max(4, _cacheMbSetting.Value);
@@ -191,6 +197,9 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         listenerObj.AddComponent<InputListener>();
 
         Log.LogInfo("Sprite Replacer loaded successfully. Numpad 0 = default, 1-9 = slots.");
+        // The official editor posts to loopback; validation and slot confirmation
+        // remain in skin code, not in the background HTTP thread.
+        SkinEditorBridge.Start();
         // species cache lives in the settings json, not the old slot1 cfg.
         SyncSpeciesCache();
     }
@@ -200,6 +209,10 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         BuildInfo.Log(Log);
         // sprite readback needs a graphics context, so wait one frame.
         StartCoroutine(ExportDefaultsWhenReady());
+    }
+
+    private void OnDestroy() {
+        SkinEditorBridge.Stop();
     }
 
     private IEnumerator ExportDefaultsWhenReady() {
@@ -230,7 +243,9 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         private static bool _mpTickError;
 
         private void Update() {
-            SkinMenuUI.SetVisible(MenuGate.ShouldShowButton() || SkinMenuUI.IsPopupOpen);
+            SkinMenuUI.SetVisible(MenuGate.ShouldShowButton() || SkinMenuUI.IsPopupOpen || SkinCatalogBrowser.IsOpen);
+            // Fullgame also needs the skin button beside the MP button; it used to
+            // be force-hidden here, which made the main-menu skin UI disappear.
             SkinMenuUI.SetTopButtonVisible(!Util.IsInWorld());
             SkinMenuUI.AlignMenuButtonBesideMp();
             SkinMenuUI.TickCooldown();
@@ -238,6 +253,7 @@ public class SpriteReplacerPlugin : MonoBehaviour {
             try {
                 MpBody.Tick();
                 MpSkinSync.Tick();
+                SkinEditorBridge.Tick();
             } catch (Exception ex) {
                 if (!_mpTickError) {
                     _mpTickError = true;
@@ -406,11 +422,11 @@ public class SpriteReplacerPlugin : MonoBehaviour {
     }
 
     private static void ClearApplied() {
-        if (_appliedFolder == null && LoadedSprites.Count == 0) {
+        if (_appliedFolder == null && !HasLoadedArt) {
             return;
         }
 
-        LoadedSprites.Clear();
+        RetireLocalArt();
         ColoredWoundSprites.Clear();
         _appliedFolder = null;
         _appliedSpecies = -1;
@@ -524,8 +540,11 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         string bodyPath = Path.Combine(basePath, "Body");
         string headPath = Path.Combine(basePath, "Head");
         // empty prepared dirs are not a character. need pngs.
-        return (Directory.Exists(bodyPath) && Directory.GetFiles(bodyPath, "*.png").Length > 0) ||
-               (Directory.Exists(headPath) && Directory.GetFiles(headPath, "*.png").Length > 0);
+        string items = Path.Combine(basePath, SkinArt.ItemsFolder);
+        return SkinEditorArtwork.Find(basePath) != null ||
+               (Directory.Exists(bodyPath) && Directory.GetFiles(bodyPath, "*.png").Length > 0) ||
+               (Directory.Exists(headPath) && Directory.GetFiles(headPath, "*.png").Length > 0) ||
+               (Directory.Exists(items) && Directory.GetFiles(items, "*.png").Length > 0);
     }
 
     // old installs kept slot1..slot9 and default next to CustomSprites itself.
@@ -562,6 +581,7 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         for (int species = 0; species < SpeciesNames.Length; species++) {
             string root = SpeciesRoot(species);
             Directory.CreateDirectory(root);
+            SkinCatalogSlot.RecoverSpecies(species);
             SlotFolders.Migrate(root, SlotCount);
 
             string fallback = Path.Combine(root, SkinSettings.DefaultFolder);
@@ -610,14 +630,45 @@ public class SpriteReplacerPlugin : MonoBehaviour {
     }
 
     private static void LoadCharacterSprites(string character) {
-        LoadedSprites.Clear();
+        RetireLocalArt();
         ColoredWoundSprites.Clear();
-        LoadSpritesFromFolder(character, "Body");
-        LoadSpritesFromFolder(character, "Head");
-        LoadSpritesFromFolder(character, "WoundView");
+        string root = SlotDirectory(character);
+        string editor = SkinEditorArtwork.Find(root);
+        if (editor != null && SkinEditorArtwork.TryRead(editor, ActiveSpecies, out var files, out _)) {
+            foreach (var file in files) {
+                int separator = file.Key.IndexOf('/');
+                LoadSpriteBytes(file.Key.Substring(0, separator), Path.GetFileNameWithoutExtension(file.Key), file.Value);
+            }
+        } else {
+            LoadSpritesFromFolder(character, "Body");
+            LoadSpritesFromFolder(character, "Head");
+            LoadSpritesFromFolder(character, "WoundView");
+        }
+        LoadSpritesFromFolder(character, SkinArt.ItemsFolder);
+        SkinArt.Link(LoadedSprites, LoadedLeftSprites);
         // milky/dune slots often keep experiment* filenames. map them onto the live sprite names.
         AddSpeciesAliases(LoadedSprites, ActiveSpecies);
         SkinTrace.Event("load-slot", SkinTrace.SlotSummary(character, LoadedSprites, ActiveSpecies));
+    }
+
+    static void RetireLocalArt() {
+        WearableSkinBinding.ReleaseMap(LoadedItemSprites);
+        RetiredLocalArt.AddRange(LocalArt);
+        LocalArt.Clear();
+        LoadedLeftSprites.Clear();
+        LoadedItemSprites.Clear();
+        LoadedSprites.Clear();
+    }
+
+    static void ReleaseRetiredArt() {
+        foreach (Sprite sprite in RetiredLocalArt) {
+            SkinArt.Forget(sprite);
+            if (sprite == null)
+                continue;
+            UnityEngine.Object.Destroy(sprite.texture);
+            UnityEngine.Object.Destroy(sprite);
+        }
+        RetiredLocalArt.Clear();
     }
 
     // remote packages carry experiment filenames. the species on the wire picks the live names.
@@ -741,24 +792,34 @@ public class SpriteReplacerPlugin : MonoBehaviour {
 
         foreach (string file in Directory.GetFiles(path, "*.png")) {
             string spriteName = Path.GetFileNameWithoutExtension(file);
-            // Match the package's Head > Body > WoundView precedence for tails.
-            if (subfolder == "WoundView" && SkinTailAlignment.IsTailName(spriteName) && LoadedSprites.ContainsKey(spriteName))
-                continue;
-            byte[] data = File.ReadAllBytes(file);
-            Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            tex.filterMode = FilterMode.Point;
-            if (!ImageConversion.LoadImage(tex, data)) {
-                UnityEngine.Object.Destroy(tex);
-                Log.LogWarning("Could not decode sprite: " + file);
-                continue;
-            }
-
-            LoadedSprites[spriteName] = SkinImporter.CreateSourceSprite(tex, spriteName);
-
-            if (subfolder == "WoundView" && HasColorPixels(tex)) {
-                ColoredWoundSprites.Add(spriteName);
+            try {
+                if ((!SkinArt.IsLeft(spriteName) && subfolder != SkinArt.ItemsFolder) ||
+                    MpSkinRules.EntrySizeOk(new FileInfo(file).Length))
+                    LoadSpriteBytes(subfolder, spriteName, File.ReadAllBytes(file));
+            } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+                Log.LogWarning("Could not load sprite " + file + ": " + ex.Message);
             }
         }
+    }
+
+    static void LoadSpriteBytes(string folder, string name, byte[] bytes) {
+        bool isLeft = SkinArt.IsLeft(name);
+        bool isItem = folder == SkinArt.ItemsFolder;
+        if ((isLeft || isItem) && !SkinImporter.IsPackageName(folder, name, supportsLeft: true))
+            return;
+        // Keep the old WoundView/Body collision rule for tails.
+        if (folder == "WoundView" && SkinTailAlignment.IsTailName(name) && LoadedSprites.ContainsKey(name))
+            return;
+        if (!SkinArt.TryDecode(bytes, name, out var sprite, enforceNetworkLimits: isLeft || isItem)) {
+            Log.LogWarning("Could not decode sprite: " + folder + "/" + name);
+            return;
+        }
+        LocalArt.Add(sprite);
+        var map = isItem ? LoadedItemSprites : isLeft ? LoadedLeftSprites : LoadedSprites;
+        map[SkinArt.BaseName(name)] = sprite;
+
+        if (folder == "WoundView" && HasColorPixels(sprite.texture))
+            ColoredWoundSprites.Add(name);
     }
 
     private static bool HasColorPixels(Texture2D tex) {
@@ -814,18 +875,23 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         if (MpBody.IsActive) {
             MpBody.ApplyLocalSkin(LoadedSprites);
         } else {
-            foreach (Limb limb in UnityEngine.Object.FindObjectsOfType<Limb>()) {
+            foreach (Limb limb in UnityEngine.Object.FindObjectsOfType<Limb>(true)) {
                 ApplyReplacement(limb);
             }
-            foreach (TailScript tail in UnityEngine.Object.FindObjectsOfType<TailScript>()) {
+            foreach (TailScript tail in UnityEngine.Object.FindObjectsOfType<TailScript>(true)) {
                 ApplyReplacementToTail(tail);
             }
-            foreach (FacialExpression face in UnityEngine.Object.FindObjectsOfType<FacialExpression>()) {
+            foreach (FacialExpression face in UnityEngine.Object.FindObjectsOfType<FacialExpression>(true)) {
                 ApplyReplacementToFace(face);
+            }
+            if (!Net.IsRunning && LoadedItemSprites.Count != 0) {
+                foreach (Body body in UnityEngine.Object.FindObjectsOfType<Body>())
+                    WearableSkinBinding.RefreshBody(body);
             }
         }
 
         WoundViewIntegration.ApplyAll();
+        ReleaseRetiredArt();
         DefaultSpriteExport.ExportNew();
     }
 
@@ -835,12 +901,11 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         }
 
         SpriteRenderer sr = limb.GetComponent<SpriteRenderer>();
-        if (sr != null && sr.sprite != null) {
+        if (sr != null) {
             DefaultSpriteExport.Capture(sr.sprite);
 
-            if (LoadedSprites.TryGetValue(sr.sprite.name, out Sprite replacement)) {
-                sr.sprite = replacement;
-            }
+            if (LoadedSprites.Count != 0 || sr.GetComponent<SkinSpriteReplacer>() != null)
+                SkinSpriteReplacer.Attach(sr, LoadedSprites, limb.body).Apply();
         }
     }
 
@@ -958,9 +1023,14 @@ public class SpriteReplacerPlugin : MonoBehaviour {
                 }
             }
 
-            if (face.head != null && stock.DefaultHead != null) {
-                face.head.sprite = stock.DefaultHead;
+            SpriteRenderer head = face.head != null ? face.head : face.GetComponent<SpriteRenderer>();
+            if (head != null) {
+                head.GetComponent<SkinSpriteReplacer>()?.Restore();
+                if (stock.DefaultHead != null)
+                    head.sprite = stock.DefaultHead;
             }
+            if (face.eyes != null)
+                face.eyes.GetComponent<SkinSpriteReplacer>()?.Restore();
 
             SkinTrace.Event("face-restore-stock",
                 "head=" + (stock.DefaultHead != null ? stock.DefaultHead.name : "-")
@@ -990,6 +1060,9 @@ public class SpriteReplacerPlugin : MonoBehaviour {
             CaptureFaceStock(face);
         }
 
+        BindFaceRenderer(face.head != null ? face.head : face.GetComponent<SpriteRenderer>(), face.body, sprites);
+        BindFaceRenderer(face.eyes, face.body, sprites);
+
         // always start from the pre-skin sprites. the last slot renames duneHeadBack to
         // experimentHeadBack, and the next slot would then restore the experiment head.
         FaceStocks.TryGetValue(face.GetInstanceID(), out FaceStock stock);
@@ -1009,17 +1082,7 @@ public class SpriteReplacerPlugin : MonoBehaviour {
         face.eyesGone = ReplaceSprite(eyesGoneBase, sprites);
         face.eyesGoneHealed = ReplaceSprite(eyesGoneHealedBase, sprites);
 
-        if (face.nosebleedSprite != null) {
-            DefaultSpriteExport.Capture(face.nosebleedSprite.sprite);
-
-            SkinSpriteReplacer replacer = face.nosebleedSprite.GetComponent<SkinSpriteReplacer>();
-            if (replacer == null) {
-                replacer = SkinSpriteReplacer.Attach(face.nosebleedSprite, sprites);
-                replacer.Apply();
-            } else {
-                replacer.SetSprites(sprites);
-            }
-        }
+        BindFaceRenderer(face.nosebleedSprite, face.body, sprites);
 
         if (face.disfiguredHead != null) {
             for (int i = 0; i < face.disfiguredHead.Length; i++) {
@@ -1077,6 +1140,11 @@ public class SpriteReplacerPlugin : MonoBehaviour {
 
     private static Sprite ReplaceSprite(Sprite s) {
         return ReplaceSprite(s, LoadedSprites);
+    }
+
+    static void BindFaceRenderer(SpriteRenderer renderer, Body body, IReadOnlyDictionary<string, Sprite> sprites) {
+        if (renderer != null && (sprites.Count != 0 || renderer.GetComponent<SkinSpriteReplacer>() != null))
+            SkinSpriteReplacer.Attach(renderer, sprites, body).Apply();
     }
 
     private static Sprite ReplaceSprite(Sprite s, IReadOnlyDictionary<string, Sprite> sprites) {

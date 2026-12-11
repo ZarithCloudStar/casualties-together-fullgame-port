@@ -20,6 +20,7 @@ namespace Together;
 public static class PreRunScript_StartRun_MultiplayerPatch {
     static bool Prefix(PreRunScript __instance, bool __runOriginal) {
         if (!__runOriginal || WorldMP.IsMenuLoadPending) return false;
+        if (DedicatedServer.Active && !DedicatedServer.AuthorizingRun) return false;
 #if FULLGAME
         if (SaveSlots.Enabled && (SaveSlotMenu.IsOpen || SaveSlots.LoadPrepared || SaveSlots.Busy)) return false;
         if (CharacterReadyGate.LoadQueued) return false;
@@ -60,6 +61,9 @@ public static class PreRunScript_StartRun_MultiplayerPatch {
 public static class PreRunScript_LoadRun_MultiplayerPatch {
     static bool Prefix(PreRunScript __instance, bool __runOriginal) {
         if (!__runOriginal || WorldMP.IsMenuLoadPending) return false;
+#if FULLGAME
+        if (DedicatedServer.Active && !DedicatedServer.AuthorizingRun && !SaveSlots.LoadPrepared) return false;
+#endif
         if (Net.IsRunning) {
             if (Net.IsClient) {
                 Multiplayer.DoMultiplayerStatusMessageLog("You can't start the game, server can.");
@@ -90,6 +94,7 @@ public static class PreRunScript_LoadRun_MultiplayerPatch {
 [HarmonyPatch(typeof(PreRunScript), nameof(PreRunScript.StartTutorial))]
 public static class PreRunScript_StartTutorial_MultiplayerPatch {
     static bool Prefix(PreRunScript __instance, bool __runOriginal) {
+        if (DedicatedServer.Active) return false;
         if (!__runOriginal || WorldMP.IsMenuLoadPending) return false;
 #if FULLGAME
         if (CharacterReadyGate.LoadQueued) return false;
@@ -184,6 +189,17 @@ static class WorldGeneration_GenerateOres_MultiplayerPatch {
 
 [HarmonyPatch(typeof(WorldGeneration), nameof(WorldGeneration.Start))]
 static class WorldGeneration_Start_MultiplayerPatch {
+    static void Postfix(WorldGeneration __instance) {
+        if (!DedicatedServer.Active || PlayerCamera.main?.body == null) return;
+        // Stock Start initializes world metadata against this object. Keep it
+        // inactive and outside the multiplayer roster after initialization.
+        var body = PlayerCamera.main.body;
+        var root = body.transform.root.gameObject;
+        if (root == __instance.transform.root.gameObject || root == PlayerCamera.main.transform.root.gameObject)
+            root = body.gameObject;
+        root.SetActive(false);
+    }
+
     static bool Prefix(WorldGeneration __instance) {
         if (Multiplayer.WorldSingletons != null) {
             foreach (var type in Multiplayer.WorldSingletons) {

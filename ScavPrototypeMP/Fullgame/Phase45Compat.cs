@@ -134,6 +134,7 @@ public static class FullgameWorldCompat {
                 if (limb.mat != null) {
                     limb.mat.SetTexture("_OverlayTex", null);
                 }
+                SkinArt.RefreshRig(limb.body);
             }
             return;
         }
@@ -640,12 +641,64 @@ static class CeilingTurret_OnWillRenderObject_HostSim_MultiplayerPatch {
     static bool Prefix() => !Net.IsRunning;
 }
 
-// host replacement for Update + OnWillRenderObject. picks any living player below the gun.
 internal sealed class CeilingTurretClient : MonoBehaviour {
     internal bool Seeing;
     internal float TimeSaw;
+    int aimGeneration = -1;
+    float angle;
+    Transform barrel;
+    bool useUpperGunOffset;
+
+    internal bool HasCurrentAim => aimGeneration == CeilingTurretHostSim.AimGeneration;
+
+    internal void SetAim(CeilingTurret turret, float newAngle, bool seeing, float timeSaw) {
+        Seeing = seeing;
+        TimeSaw = timeSaw;
+        angle = newAngle;
+        if (!HasCurrentAim || barrel == null || (turret.upperGun != null && barrel != turret.upperGun)) {
+            barrel = FindBarrel(turret);
+            useUpperGunOffset = barrel != null && barrel == turret.upperGun && barrel != turret.transform;
+        }
+        aimGeneration = CeilingTurretHostSim.AimGeneration;
+        Traverse.Create(turret).Field("gunAngle").SetValue(newAngle);
+        ReapplyAim();
+    }
+
+    internal void ReapplyAim() {
+        if (!Net.IsClient || !HasCurrentAim || barrel == null)
+            return;
+        barrel.eulerAngles = new Vector3(0f, 0f, angle);
+        if (useUpperGunOffset)
+            barrel.localPosition = barrel.up * -0.75f;
+    }
+
+    void LateUpdate() => ReapplyAim();
+
+    static Transform FindBarrel(CeilingTurret turret) {
+        if (turret.upperGun != null)
+            return turret.upperGun;
+        if (turret.TryGetComponent(out SpriteRenderer rootSprite) && rootSprite != turret.lights)
+            return turret.transform;
+
+        // Some slim mounts have no upperGun reference. Keep their authored offsets.
+        foreach (SpriteRenderer sprite in turret.GetComponentsInChildren<SpriteRenderer>(true)) {
+            if (sprite == null || sprite == turret.lights)
+                continue;
+            Transform part = sprite.transform;
+            if (turret.lowerGun != null && (part == turret.lowerGun || part.IsChildOf(turret.lowerGun)))
+                continue;
+            if (turret.openLight != null && part == turret.openLight.transform)
+                continue;
+            return part;
+        }
+        return null;
+    }
 }
+
+// Host replacement for Update + OnWillRenderObject. Picks a living player below the gun.
 internal static class CeilingTurretHostSim {
+    internal static int AimGeneration { get; private set; }
+
     internal static void Tick(CeilingTurret ct) {
         if (ct == null) {
             return;
@@ -716,7 +769,7 @@ internal static class CeilingTurretHostSim {
             tr.Field("timeSinceShot").SetValue(0f);
             fired = true;
             if (lowerGun != null) {
-                Sound.Play("rifleshot", lowerGun.position, true, false, null, 1f, 1f, false, false);
+                PlayShotSound(lowerGun.position);
                 TurretScript.Shoot(new FireInfo {
                     pos = lowerGun.position,
                     dir = -lowerGun.up,
@@ -745,14 +798,17 @@ internal static class CeilingTurretHostSim {
         }
         int id = ct.GetInstanceID();
         bool known = Sent.TryGetValue(id, out SentAim prev);
-        bool aimDue = fired || (known && prev.Seeing && !seeing) || (seeing && (!known || Mathf.Abs(Mathf.DeltaAngle(prev.Angle, angle)) > 3f || Time.time >= prev.Next));
+        bool moved = known && Mathf.Abs(Mathf.DeltaAngle(prev.Angle, angle)) > 2f;
+        // The barrel can keep turning after the target is lost.
+        bool aimDue = fired || !known || prev.Seeing != seeing ||
+            (seeing && moved) || (Time.time >= prev.Next && (seeing || moved));
         if (!aimDue) {
             return;
         }
         Sent[id] = new SentAim { Angle = angle, Next = Time.time + (fired ? 0.05f : 0.2f), Seeing = seeing };
         NetDataWriter writer = Multiplayer.CreateNamedWriter("CustomCommand");
         writer.Put("ceiling_gun");
-        writer.Put(NetObjectRegistry.TryGetSyncInfo(ct.gameObject, out var si) && si != null ? (ushort)si.syncId : (ushort)0);
+        writer.Put(TurretSyncId(ct));
         writer.Put((Vector2)ct.transform.position);
         writer.Put(angle);
         writer.Put(seeing);
@@ -763,15 +819,10 @@ internal static class CeilingTurretHostSim {
     }
 
     public static void ApplyRemote(ushort syncId, Vector2 pos, float angle, bool seeing, float timeSaw, bool fired, Vector2 shotPos, Vector2 shotDir) {
-        CeilingTurret ct = null;
-        if (syncId != 0 && NetObjectRegistry.TryGetSyncInfo(syncId, out var si) && si != null && si.go != null)
-            ct = si.go.GetComponent<CeilingTurret>() ?? si.go.GetComponentInChildren<CeilingTurret>(true);
-        if (ct == null) ct = FindNear(pos);
+        CeilingTurret ct = ResolveRemoteTurret(syncId, pos);
         if (ct != null) {
-            Pose(ct, angle);
             var follow = ct.GetOrAddComponent<CeilingTurretClient>();
-            follow.Seeing = seeing;
-            follow.TimeSaw = timeSaw;
+            follow.SetAim(ct, angle, seeing, timeSaw);
             if (fired) {
                 Traverse.Create(ct).Field("timeSinceShot").SetValue(0f);
                 if (ct.lowerGun != null && ct.barrelAnimCurve != null)
@@ -781,7 +832,7 @@ internal static class CeilingTurretHostSim {
         // Reliable shots carry their own origin/direction, even before the turret has spawned locally.
         if (!fired) return;
         if (shotDir.sqrMagnitude < 0.01f) shotDir = Vector2.down;
-        Sound.Play("rifleshot", shotPos, true, false, null, 1f, 1f, false, false);
+        PlayShotSound(shotPos);
         if (WorldGeneration.world != null && WorldGeneration.world.biomeDepth == 11 && PlayerCamera.main != null)
             PlayerCamera.main.threatMusicTime = 2f;
         bool previous = TurretScript_Shoot_MultiplayerPatch.SuppressBodyDamage;
@@ -792,22 +843,32 @@ internal static class CeilingTurretHostSim {
         } finally { TurretScript_Shoot_MultiplayerPatch.SuppressBodyDamage = previous; }
     }
 
-    static void Pose(CeilingTurret ct, float angle) {
-        Traverse.Create(ct).Field("gunAngle").SetValue(angle);
-        if (ct.upperGun == null) {
+    static void PlayShotSound(Vector2 position) {
+        var clip = Resources.Load<AudioClip>("Sounds/rifleshot");
+        if (clip == null)
             return;
-        }
-        ct.upperGun.eulerAngles = new Vector3(0f, 0f, angle);
-        ct.upperGun.localPosition = ct.upperGun.up * -0.75f;
+        // Use the original Sound.Play to keep the muzzle position without the generic camera offset.
+        var source = Sound_Play2_MultiplayerPatch.Play(clip, position, false, false, null, 1f, 1f, false, false);
+        if (source == null)
+            return;
+        source.rolloffMode = AudioRolloffMode.Linear;
+        source.minDistance = 36f;
+        source.maxDistance = 100f;
+    }
+
+    internal static void ReapplyClientAim(GameObject mount) {
+        var turret = mount.GetComponentInChildren<CeilingTurret>(true);
+        if (turret != null && turret.TryGetComponent(out CeilingTurretClient aim))
+            aim.ReapplyAim();
     }
 
     internal static void ClientBarrel(CeilingTurret ct) {
         if (ct == null) return;
         var follow = ct.GetComponent<CeilingTurretClient>();
-        float saw = follow != null ? follow.TimeSaw : 0f;
-        bool seeing = follow != null && follow.Seeing;
+        bool hasAim = follow != null && follow.HasCurrentAim;
+        float saw = hasAim ? follow.TimeSaw : 0f;
+        bool seeing = hasAim && follow.Seeing;
         Traverse tr = Traverse.Create(ct);
-        Pose(ct, tr.Field("gunAngle").GetValue<float>());
         float t = tr.Field("timeSinceShot").GetValue<float>() + Time.deltaTime;
         tr.Field("timeSinceShot").SetValue(t);
         if (ct.lowerGun != null && ct.barrelAnimCurve != null)
@@ -827,30 +888,53 @@ internal static class CeilingTurretHostSim {
     static CeilingTurret[] _cached;
     static int _cachedFrame = -1;
 
-    static CeilingTurret FindNear(Vector2 pos) {
+    static ushort TurretSyncId(CeilingTurret turret) {
+        if (NetObjectRegistry.TryGetSyncInfo(turret.gameObject, out var info) && info != null && !info.IsDestroyed)
+            return (ushort)info.syncId;
+        // The slim turret can be a child of the building that is registered with LES.
+        var mount = turret.GetComponentInParent<BuildingEntity>(true);
+        if (mount != null && NetObjectRegistry.TryGetSyncInfo(mount.gameObject, out info) && info != null && !info.IsDestroyed)
+            return (ushort)info.syncId;
+        return 0;
+    }
+
+    static CeilingTurret ResolveRemoteTurret(ushort syncId, Vector2 pos) {
+        if (syncId != 0 && NetObjectRegistry.TryGetSyncInfo(syncId, out var info) &&
+            info != null && !info.IsDestroyed && info.go != null)
+            return info.go.GetComponentInChildren<CeilingTurret>(true);
+
         if (_cached == null || Time.frameCount - _cachedFrame > 45) {
             _cached = UnityEngine.Object.FindObjectsByType<CeilingTurret>(FindObjectsSortMode.None);
             _cachedFrame = Time.frameCount;
         }
-        CeilingTurret best = null;
-        float bestSqr = 64f;
-        for (int i = 0; i < _cached.Length; i++) {
-            CeilingTurret ct = _cached[i];
-            if (ct == null) {
+        CeilingTurret match = null;
+        bool ambiguous = false;
+        foreach (var turret in _cached) {
+            if (turret == null || ((Vector2)turret.transform.position - pos).sqrMagnitude > 1f)
                 continue;
+            if (syncId != 0) {
+                ushort candidateId = TurretSyncId(turret);
+                if (candidateId == syncId)
+                    return turret;
+                if (candidateId != 0)
+                    continue;
             }
-            float sqr = ((Vector2)ct.transform.position - pos).sqrMagnitude;
-            if (sqr < bestSqr) {
-                bestSqr = sqr;
-                best = ct;
-            }
+            if (match != null)
+                ambiguous = true;
+            match = turret;
         }
-        return best;
+        return ambiguous ? null : match;
     }
 
     [CTPostInit]
     static void InitGuns() {
-        Multiplayer.OnSceneChangeOrWorldStartGenerate += () => { Sent.Clear(); Movement.Clear(); _cached = null; _cachedFrame = -1; };
+        Multiplayer.OnSceneChangeOrWorldStartGenerate += () => {
+            AimGeneration++;
+            Sent.Clear();
+            Movement.Clear();
+            _cached = null;
+            _cachedFrame = -1;
+        };
         ClientMain.ClientCustomCommandsDict["ceiling_gun"] = (cmd, reader) => {
             reader.Get(out ushort syncId);
             reader.Get(out Vector2 pos);

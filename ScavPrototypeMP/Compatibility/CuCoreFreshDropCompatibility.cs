@@ -2,32 +2,17 @@
 using CasualtiesTogetherUtils;
 using HarmonyLib;
 using System;
-using System.IO;
-using System.Linq;
 using System.Reflection;
 using UnityEngine;
 
 namespace Together;
 
-// CUCoreLib 1.1 replaces CheckDamage for built-in drop pools with a Prefix
+// CUCoreLib replaces CheckDamage for built-in drop pools with a Prefix
 // that returns false. FreshDropRelevance's vanilla transpiler cannot run there.
 // Both its built-in pools and custom buildings use this shared spawn helper.
-[HarmonyPatch]
 internal static class CuCoreFreshDropCompatibility {
-    static Type RegistryType() {
-        // Together may initialize before CUCoreLib's plugin. Resolve through
-        // its assembly directly; AccessTools' type cache can predate that load.
-        try {
-            var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "CUCoreLib")
-                ?? Assembly.Load("CUCoreLib");
-            return assembly.GetType("CUCoreLib.Registries.BuildingEntityRegistry", false);
-        } catch (FileNotFoundException) { return null; }
-          catch (FileLoadException) { return null; }
-          catch (BadImageFormatException) { return null; }
-    }
-
     internal static MethodInfo FindTarget() {
-        var type = RegistryType();
+        var type = CuCoreRuntime.Assembly?.GetType("CUCoreLib.Registries.BuildingEntityRegistry", false);
         if (type == null) return null;
         return AccessTools.DeclaredMethod(type, "SpawnDrop", new[] {
             typeof(Vector3), typeof(string), typeof(Quaternion), typeof(float?),
@@ -35,19 +20,19 @@ internal static class CuCoreFreshDropCompatibility {
         });
     }
 
-    static bool Prepare() {
-        if (!Util.GameIsFull()) return false;
-        var type = RegistryType();
-        if (type == null) return false; // optional dependency absent
-        if (FindTarget() != null) return true;
-        log.warn("[drop] CUCoreLib SpawnDrop signature not supported; multiplayer floating compatibility was not installed");
-        return false;
-    }
-
-    static MethodBase TargetMethod() {
+    internal static void Install(Harmony harmony) {
+        if (CuCoreRuntime.Assembly == null) return;
         var method = FindTarget();
-        log.l("[drop] CUCoreLib SpawnDrop uses nearest living player (native radius/lifetime preserved)");
-        return method;
+        if (method == null) {
+            log.warn("[drop] CUCoreLib SpawnDrop signature not supported; multiplayer floating compatibility was not installed");
+            return;
+        }
+        try {
+            harmony.Patch(method, prefix: new HarmonyMethod(typeof(CuCoreFreshDropCompatibility), nameof(Prefix)));
+            log.l("[drop] CUCoreLib SpawnDrop uses nearest living player (native radius/lifetime preserved)");
+        } catch (Exception e) {
+            log.error($"[drop] Failed to patch CUCoreLib SpawnDrop: {e}");
+        }
     }
 
 #if TESTING

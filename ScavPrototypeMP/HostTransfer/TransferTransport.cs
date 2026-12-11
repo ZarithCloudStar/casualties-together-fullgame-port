@@ -15,13 +15,21 @@ internal static class TransferTransport {
     internal static bool CanSendCheckpoint(ulong recipient) {
         if (!Net.TryGetSteamTransport(out var transport) || !transport.connectionMapping.TryGetValue(recipient, out var connection))
             throw new IOException("Checkpoint recipient disconnected.");
+        if (connection.reliableFailure != null) throw new IOException(connection.reliableFailure);
         var status = new SteamNetConnectionRealTimeStatus_t();
         var lane = new SteamNetConnectionRealTimeLaneStatus_t();
         if (SteamNetworkingSockets.GetConnectionRealTimeStatus(connection.connection, ref status, 0, ref lane) != EResult.k_EResultOK)
             throw new IOException("Checkpoint connection unavailable.");
         // Native sends otherwise drop a reliable packet when Steam's bounded
         // send queue fills. Leave room for normal lobby/control traffic.
-        return (long)status.m_cbPendingReliable + status.m_cbSentUnackedReliable < 256 * 1024;
+        return (long)status.m_cbPendingReliable + status.m_cbSentUnackedReliable + connection.reliableBytes < 256 * 1024;
+    }
+
+    internal static void SendCheckpoint(ulong recipient, ReadOnlySpan<byte> data) {
+        if (!Net.TryGetSteamTransport(out var transport) || !transport.connectionMapping.TryGetValue(recipient, out var connection))
+            throw new IOException("Checkpoint recipient disconnected.");
+        var result = transport.SubmitSend(connection, data, Steamworks.Constants.k_nSteamNetworkingSend_ReliableNoNagle);
+        if (result != EResult.k_EResultOK) throw new IOException(connection.reliableFailure ?? result.ToString());
     }
 
     internal static void Detach() {

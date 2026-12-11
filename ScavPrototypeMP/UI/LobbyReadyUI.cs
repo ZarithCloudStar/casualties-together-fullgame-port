@@ -31,7 +31,7 @@ internal static class LobbyReadyUI {
         bool previous = GUI.enabled;
         bool chosen = CharacterLobby.HostChosen;
         int missing = CharacterLobby.MissingReadyCount;
-        bool canStart = chosen && missing == 0;
+        bool canStart = chosen && missing == 0 && !LobbyHostTransfer.Busy && !LobbyHostTransfer.HasRequest;
 
         string startTip = !chosen
             ? Text("character_start_need_character", "Choose a character before starting.")
@@ -44,15 +44,16 @@ internal static class LobbyReadyUI {
         }
         GUI.enabled = previous;
 
-        bool hasSaveNow = HasSaveCached;
+        bool transferred = LobbyHostTransfer.AwaitingTransferredLoad;
+        bool hasSaveNow = transferred || HasSaveCached;
         string continueTip = !chosen
             ? Text("character_start_need_character", "Choose a character before starting.")
             : missing > 0 ? CharacterReadyGate.ReadyText(missing)
             : !hasSaveNow ? Text("continue_no_save", "No saved run to continue.")
             : "";
         GUI.enabled = previous && canStart && hasSaveNow;
-        if (GUILayout.Button(new GUIContent(Text("continue_adventure", "Continue adventure"), continueTip), GUILayout.Height(height))) {
-            CharacterReadyGate.RequestLoad();
+        if (GUILayout.Button(new GUIContent(transferred ? LobbyHostTransfer.ResumeLabel : Text("continue_adventure", "Continue adventure"), continueTip), GUILayout.Height(height))) {
+            PreRunScript.instance?.LoadRun();
         }
         GUI.enabled = previous;
     }

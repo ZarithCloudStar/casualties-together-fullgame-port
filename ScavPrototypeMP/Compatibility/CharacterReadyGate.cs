@@ -12,7 +12,16 @@ internal static class CharacterReadyGate {
     static float lastReminder;
     internal static bool LoadQueued { get; private set; }
     internal static bool RequestLoad() {
+        if (DedicatedServer.Active && !SaveSlots.LoadPrepared) return false;
         if (WorldMP.IsMenuLoadPending) return false;
+        if (LobbyHostTransfer.AwaitingTransferredLoad) {
+            try {
+                if (!LobbyHostTransfer.PrepareResume()) return false;
+            } catch (Exception ex) {
+                Multiplayer.DoMultiplayerStatusMessageError("Transferred save could not be prepared: " + ex.Message);
+                return false;
+            }
+        }
         if (SaveSlots.Enabled && Net.IsRunning && Net.IsServer && !SaveSlots.LoadPrepared) {
             SaveSlots.RequestLoad();
             return false;
@@ -91,7 +100,7 @@ internal static class CharacterReadyGate {
     internal static void Tick() {
         if (!Net.IsRunning || !Net.IsServer || Util.IsInWorld()) LoadQueued = false;
         if (LoadQueued && !Blocked && PreRunScript.instance != null &&
-            (Net.IsDedicatedServer || (CharacterLobby.HostChosen && CharacterLobby.MissingReadyCount == 0))) {
+            (Net.IsDedicatedServer || CharacterLobby.HostChosen) && CharacterLobby.MissingReadyCount == 0) {
             LoadQueued = false;
             PreRunScript.instance.LoadRun();
         }

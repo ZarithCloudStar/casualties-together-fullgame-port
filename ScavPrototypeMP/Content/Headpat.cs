@@ -23,6 +23,10 @@ namespace Together {
 
         static readonly Dictionary<ushort, double> BuffReadyAt = new Dictionary<ushort, double>();
 
+        internal static void Forget(ushort playerId) {
+            BuffReadyAt.Remove(playerId);
+        }
+
         static bool _open;
         static int _inputFrame = -1;
         static int _tickFrame = -1;
@@ -105,7 +109,8 @@ namespace Together {
             if (_open || self == null || other == null || self == other || self.plr == null || other.plr == null) {
                 return;
             }
-            if (!Pattable(self.body) || !Pattable(other.body) || Tied(self, other)) {
+            if (!TrustPermissions.Permit(self.plr, other.plr, ConsentAction.Pat) ||
+                !Pattable(self.body) || !Pattable(other.body) || Tied(self, other)) {
                 return;
             }
             if (!Near(self.body, other.body, StartDistance)) {
@@ -237,6 +242,8 @@ namespace Together {
             if (!Net.IsServer || from == null || victim == null || from.body == null || victim.body == null || victim.plr == null) {
                 return;
             }
+            if (!TrustPermissions.Permit(from, victim.plr, ConsentAction.Pat))
+                return;
             Body body = victim.body;
             if (!Pattable(from.body) || !Pattable(body) || !Near(from.body, body, KeepDistance)) {
                 from.Server_DoAlertSingle("<key:pat_far>");

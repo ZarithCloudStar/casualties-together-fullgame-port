@@ -144,6 +144,10 @@ public class ScavPlayer : MonoBehaviour {
 
 public readonly Dictionary<string, object> CUSTOM_LOCAL_DATA = new();
 public BasePlayer BasePlayer { get; internal set; }
+internal bool checkpointRestoreFailed;
+#if FULLGAME
+internal bool startChallengesResolved;
+#endif
 
 public Server_PlayerState ServerPlayerState = null;
 
@@ -1345,11 +1349,11 @@ body = null;
 void Test(ScavPlayer plr) {
 
 }
-public void OnDestroy() {
-#if FULLGAME
-JoinSpawnProtection.Cancel(this);
-#endif
+bool disconnectSaved;
 
+internal void SaveDisconnectState() {
+if (disconnectSaved) return;
+disconnectSaved = true;
 try {
 // Only the host decides whether a departing player's inventory is stored or dropped.
 if (Net.IsServer && Util.IsInWorld() && body != null && Multiplayer.rules.DisconnectShouldSaveAnything) {
@@ -1370,17 +1374,25 @@ if (hadPrevious && previous.invholder != null && previous.invholder != saved.inv
     previous.Discard();
 }
 } catch (Exception e) {
-log.error($"{nameof(ScavPlayer)}.{nameof(OnDestroy)}: saving plr state: " + e.ToString());
+log.error($"{nameof(ScavPlayer)}.{nameof(SaveDisconnectState)}: saving plr state: " + e.ToString());
+} finally {
+if (Net.IsServer) PlayerCheckpoint.ForgetGear(this);
+}
 }
 
+public void OnDestroy() {
+#if FULLGAME
+JoinSpawnProtection.Cancel(this);
+#endif
+SaveDisconnectState();
 
 if (ScavPlayer.ClientIdToPlayerDict.TryGetValue(this.playerId, out ScavPlayer currentPlayer) &&
 ReferenceEquals(currentPlayer, this)) {
 ScavPlayer.ClientIdToPlayerDict.Remove(this.playerId);
-CraftCommit.Forget(this.playerId);
-MoveCommit.Forget(this.playerId);
-FallCatch.Forget(this.playerId.id);
-Body_Attack_MultiplayerPatch.Forget(this.playerId);
+// A remote server player's id is cleared by RemoveServerPlayer, before reuse.
+// Unity OnDestroy can run after LES has assigned that id to a replacement.
+if (this.playerId.id == 0 || Net.ServerEntityManager == null)
+PlayerSessionState.Forget(this.playerId);
 }
 ServerMain._UpdateSpecialPlayerLists();
 SharedMain.ForceUpdatePlayerLists();

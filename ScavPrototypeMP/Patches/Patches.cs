@@ -957,8 +957,8 @@ body.WakeUp();
 
 
 
-// disable sleep
-if (Multiplayer.rules.DisableSleep) {
+// disable sleep for players who opted out or follow the disabled host rule
+if (!TrustPermissions.SleepAllowed(body)) {
 if (!body.isCriticallyDying) {
 if (body.conscious) {
 body.energy = Mathf.MoveTowards(body.energy, 100f, Time.deltaTime);
@@ -1016,6 +1016,7 @@ body.WakeUp();
 public static class Body_Awake_MultiplayerPatch {
 public static Vector2 origColSize = new Vector2(1.6f, 5.0f);
 static void Postfix(Body __instance) {
+if (SkinPreviewBooth.SuppressBodyAwake) return;
 origColSize = __instance.origColSize;
 }
 }
@@ -1060,21 +1061,27 @@ if (Net.IsServer
 pid = pb.plr.GetPersistentId();
 
 // Practice worlds skip file and inventory restore. Fullgame chooses the position at server placement.
+bool restored = false;
 if (!SavesystemPatch.PreserveSave && ServerMain.Server_LastPlayerStates.TryGetValue(pid, out var val)) {
 int depth = WorldGeneration.world != null ? WorldGeneration.world.biomeDepth : val.savedonlayer;
-// a descent destroys the net entities on those items. the file written at disconnect still has them.
-if (val.savedonlayer != depth && pb.plr.LateJoin && PlayerCheckpoint.HasPlayerFile(pb.plr)) {
+if (val.savedonlayer != depth && pb.plr.LateJoin && PlayerCheckpoint.HasPlayerFile(pb.plr) &&
+    PlayerCheckpoint.TryLoadBodyOnly(pb.plr)) {
 val.Discard();
-PlayerCheckpoint.TryLoadBodyOnly(pb.plr);
 } else {
 val.Apply(__instance);
 PlayerCheckpoint.RegisterBody(__instance);
 }
-
+restored = true;
 ServerMain.Server_LastPlayerStates.Remove(pid);
 } else if (!SavesystemPatch.PreserveSave && pb.plr.LateJoin) {
-PlayerCheckpoint.TryLoadBodyOnly(pb.plr);
+restored = PlayerCheckpoint.TryLoadBodyOnly(pb.plr);
 }
+#if FULLGAME
+if (restored)
+pb.plr.startChallengesResolved = true;
+else if (!pb.plr.IsLocal)
+StartChallenges.Initialize(__instance, pb.plr);
+#endif
 }
 }
 

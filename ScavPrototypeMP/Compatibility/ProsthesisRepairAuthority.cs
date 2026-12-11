@@ -94,6 +94,7 @@ internal static class ProsthesisRepairAuthority {
         if (NetObjectRegistry.TryGetSyncInfo(item, out var si)) si.WriteObjectIntoPacket();
         MedicalSync.Server_SendCharacterHealth(limb.GetNetBody(), true);
         MinigameMPManager.Note($"prosthesis accepted session={sessionId} step={sequence} bone={bone} muscle={before:F3}->{limb.muscleHealth:F3} condition={durability:F4}->{item.condition:F4}");
+        MedicalSync.LogTreatment(player, limb.GetNetBody(), MedicalChat.Action.ProsthesisRepair);
     }
 
     static ProsthesisRepairMinigame current;

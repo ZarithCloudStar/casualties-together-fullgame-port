@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using Unity.Collections;
 using LiteNetLib;
 using Unity.VisualScripting;
@@ -283,6 +284,10 @@ public class OnWillRenderObject_ForceForMPComponent : MonoBehaviour {
 
     void Update() {
         if (!Net.IsRunning) return;
+        if (target is StalactiteDropper drop) {
+            StalactiteMultiplayer.Tick(drop);
+            return;
+        }
         if (target is TraderScript trader && trader != null) {
             Body nearby = Net.IsServer ? TrackerTrader.ClosestLiving(trader.transform.position) : Util.GetLocalBodyNullable();
             bool close = nearby != null && Vector2.Distance(trader.transform.position, nearby.transform.position) < 12f;
@@ -1105,6 +1110,68 @@ static IEnumerator AttachHeaterRewriteNextFrame(BuildingEntity building) {
     }
 }
 
+
+[HarmonyPatch(typeof(SpiderHandler), "Update")]
+static class SpiderHandler_AttackSound_MultiplayerPatch {
+    const float AttackSoundInterval = 1.5f;
+    // Native targeting uses a limb or body collider, so the aim point can be off the body root.
+    const float TargetTolerance = 4f;
+
+    sealed class Cooldown {
+        internal float Next;
+    }
+
+    static readonly ConditionalWeakTable<SpiderHandler, Cooldown> Cooldowns = new();
+
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) {
+        var codes = instructions.ToList();
+        var play = AccessTools.Method(typeof(Sound), nameof(Sound.Play), new[] {
+            typeof(AudioClip), typeof(Vector2), typeof(bool), typeof(bool), typeof(Transform),
+            typeof(float), typeof(float), typeof(bool), typeof(bool)
+        });
+        // The base Update has one Sound.Play call, for attackSounds. Bites and music use other methods.
+        int call = codes.FindIndex(code => code.Calls(play));
+        if (call == -1 || codes.FindLastIndex(code => code.Calls(play)) != call) {
+            log.warn("SpiderHandler.Update attack-sound call was not uniquely identified");
+            return codes;
+        }
+
+        codes[call].operand = AccessTools.Method(typeof(SpiderHandler_AttackSound_MultiplayerPatch), nameof(PlayAttackSound));
+        var loadSpider = new CodeInstruction(OpCodes.Ldarg_0);
+        loadSpider.MoveLabelsFrom(codes[call]);
+        codes.Insert(call, loadSpider);
+        return codes;
+    }
+
+    static AudioSource PlayAttackSound(AudioClip clip, Vector2 pos, bool twoDimensional, bool pitchShift,
+        Transform follow, float volume, float pitch, bool noReverb, bool ignoreMixer, SpiderHandler spider) {
+        if (Net.IsRunning) {
+            if (clip == null || !Util.TryGetLocalBody(out var body) || !body.alive)
+                return null;
+
+            Vector2 target = spider.target;
+            if (Net.IsClient) {
+                if (!spider.TryGetComponent(out SyncInfoGameObjectTracker tracker) || tracker.syncInfo == null ||
+                    tracker.syncInfo.IsDestroyed)
+                    return null;
+                target = tracker.syncInfo.spider_target.Value;
+            }
+
+            Vector2 listener = body.GetPosition();
+            float seeDistance = spider.seeDistance > 0.1f ? spider.seeDistance : 8f;
+            if (!KM.DistanceCheck(listener, target, TargetTolerance) || !KM.DistanceCheck(listener, pos, seeDistance))
+                return null;
+
+            var cooldown = Cooldowns.GetValue(spider, _ => new Cooldown());
+            float now = Time.unscaledTime;
+            if (now < cooldown.Next)
+                return null;
+            cooldown.Next = now + AttackSoundInterval;
+        }
+
+        return Sound.Play(clip, pos, twoDimensional, pitchShift, follow, volume, pitch, noReverb, ignoreMixer);
+    }
+}
 
 [HarmonyPatch(typeof(SpiderHandler), nameof(SpiderHandler.PlayThreatMusic))]
 static class SpiderHandler_PlayThreatMusic_MultiplayerPatch {

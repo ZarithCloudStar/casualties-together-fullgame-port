@@ -28,6 +28,9 @@ internal static class SkinMenuUI {
     private static ScrollRect _statusScroll;
     private static string _browserPath;
     private static string _pendingSlot;
+    private static byte[] _pendingImport;
+    private static int _pendingImportSpecies;
+    private static string _pendingImportName;
     private static bool _visible;
     private static Sprite _placeholder;
 
@@ -36,6 +39,7 @@ internal static class SkinMenuUI {
     private static readonly Dictionary<string, Button> _cardSelectButtons = new Dictionary<string, Button>();
     private static readonly Dictionary<string, Button> _cardSwitchButtons = new Dictionary<string, Button>();
     private static readonly List<Texture2D> _previewTextures = new List<Texture2D>();
+    private static readonly List<Sprite> _editorPreviews = new List<Sprite>();
     private static Button _lockButton;
     private static TextMeshProUGUI _lockStatus;
     private static TextMeshProUGUI _rateLimitLabel;
@@ -296,6 +300,8 @@ internal static class SkinMenuUI {
     }
 
     internal static void TickCooldown() {
+        bool catalogWasOpen = SkinCatalogBrowser.IsOpen;
+        SkinCatalogBrowser.Tick();
         if (IsPopupOpen) {
             // if the overlay canvas died while open, restore menu clicks instead of softlocking
             if (_canvas == null || !_canvas.activeInHierarchy) {
@@ -303,7 +309,7 @@ internal static class SkinMenuUI {
             } else {
                 SetGameRaycasters(false);
                 SetGameButtons(false);
-                if (UnityEngine.Input.GetKeyDown(KeyCode.Escape)) {
+                if (!catalogWasOpen && UnityEngine.Input.GetKeyDown(KeyCode.Escape)) {
                     ClosePopup();
                 }
             }
@@ -401,6 +407,16 @@ internal static class SkinMenuUI {
         }
     }
 
+    // Direct main-menu entry so the catalog is not buried inside the skin popup.
+    internal static void OpenCatalogFromMenu() {
+        EnsureCanvas();
+        if (_canvas == null)
+            return;
+        if (!_canvas.activeSelf)
+            _canvas.SetActive(true);
+        SkinCatalogBrowser.Open(_canvas.transform, SpriteReplacerPlugin.ActiveSpecies, null);
+    }
+
     private static void ForceRestoreMenuInput() {
         try {
             if (_popupWindow != null) {
@@ -427,6 +443,69 @@ internal static class SkinMenuUI {
         }
 
         OpenPopup();
+    }
+
+    // Website editor handoff. The bridge validates origin and payload before
+    // queueing; this method only owns the user-visible slot confirmation.
+    internal static bool OfferImport(byte[] bytes, int species, string name) {
+        string error = null;
+        if (bytes == null || bytes.Length == 0 || species < 0 || species > 2 ||
+            !SkinEditorArtwork.TryReadPayload(bytes, species, out _, out error) ||
+            !SkinLock.CanChangeLocal || MpSkinSync.IsCoolingDown) {
+            ShowStatus(SkinLocale.T("Skin import rejected: ", "皮肤导入被拒绝：") +
+                (string.IsNullOrEmpty(error) ? SkinLocale.T("locks or invalid art.", "锁定或资源无效。") : error),
+                GameTheme.DangerColor);
+            return false;
+        }
+
+        string safeName = SessionLog.OneLine(name ?? "skin");
+        _pendingImport = bytes;
+        _pendingImportSpecies = species;
+        _pendingImportName = safeName.Length > 72 ? safeName.Substring(0, 71) + "…" : safeName;
+
+        if (_browseSpecies != species) {
+            _browseSpecies = species;
+            RefreshSpeciesTabs();
+        }
+
+        try {
+            OpenPopup();
+            if (IsPopupOpen) {
+                BuildGrid();
+                ShowStatus(SkinLocale.T("Website skin: ", "网站皮肤：") + _pendingImportName +
+                    SkinLocale.T(" — choose a slot to install.", "，请选择槽位安装。"), GameTheme.MutedColor);
+            }
+            return true;
+        } catch (Exception ex) {
+            _pendingImport = null;
+            ShowStatus(SkinLocale.T("Could not open skin import: ", "无法打开皮肤导入：") + ex.Message,
+                GameTheme.DangerColor);
+            return false;
+        }
+    }
+
+    private static void InstallPendingImport(string slot) {
+        byte[] bytes = _pendingImport;
+        if (bytes == null || !SkinLock.CanChangeLocal || MpSkinSync.IsCoolingDown) {
+            return;
+        }
+
+        try {
+            if (!SkinImporter.InstallCatalog(bytes, slot, _pendingImportSpecies, out string error)) {
+                ShowStatus(SkinLocale.T("Skin install failed: ", "皮肤安装失败：") + error, GameTheme.DangerColor);
+                return;
+            }
+
+            string installed = SlotFolders.DisplayName(slot);
+            _pendingImport = null;
+            _pendingImportName = null;
+            BuildGrid();
+            RefreshSelection();
+            ShowStatus(SkinLocale.T("Installed website skin to ", "已安装网站皮肤到 ") + installed,
+                GameTheme.SuccessColor);
+        } catch (Exception ex) {
+            ShowStatus(SkinLocale.T("Skin install failed: ", "皮肤安装失败：") + ex.Message, GameTheme.DangerColor);
+        }
     }
 
     private static void CreatePopup() {
@@ -504,6 +583,27 @@ internal static class SkinMenuUI {
             new Vector2(0f, 1f), new Vector2(450f, -102f), new Vector2(110f, 28f));
         _cacheButton.onClick.AddListener(ClearCache);
 
+        Button catalog = CreateButton(window.transform, "SkinCatalog", SkinLocale.T("Browse skins", "浏览皮肤"),
+            GameTheme.AccentColor, 14);
+        SetRect(catalog.GetComponent<RectTransform>(), new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(0f, 1f), new Vector2(568f, -102f), new Vector2(184f, 28f));
+        var catalogGroup = window.AddComponent<CanvasGroup>();
+        catalog.onClick.AddListener(() => {
+            if (IsFolderBrowserOpen || !SkinCatalogBrowser.Open(_canvas.transform, _browseSpecies, Restore))
+                return;
+            catalogGroup.alpha = 0f;
+            catalogGroup.interactable = false;
+            catalogGroup.blocksRaycasts = false;
+        });
+
+        void Restore() {
+            if (catalogGroup == null)
+                return;
+            catalogGroup.alpha = 1f;
+            catalogGroup.interactable = true;
+            catalogGroup.blocksRaycasts = true;
+        }
+
         // species tabs on their own row, same buttons as the toggles above
         for (int s = 0; s < _speciesLabels.Length; s++) {
             int species = s;
@@ -567,6 +667,11 @@ internal static class SkinMenuUI {
         RefreshLockUi();
     }
 
+    internal static void RefreshCatalogSlots() {
+        if (IsPopupOpen)
+            BuildGrid();
+    }
+
     private static void CreateCard(Transform parent, string slot, float x, float y, float width, float height) {
         bool hasSkin = SpriteReplacerPlugin.CharacterFolderExists(slot, _browseSpecies);
 
@@ -617,11 +722,18 @@ internal static class SkinMenuUI {
         SetRect(label.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0f, -50f), new Vector2(216f, 20f));
 
-        Button select = CreateButton(card.transform, "Select", SkinLocale.T("Select", "选择"), GameTheme.TextColor, 14);
+        Button select = CreateButton(card.transform, "Select",
+            _pendingImport != null ? SkinLocale.T("Install", "安装") : SkinLocale.T("Select", "选择"),
+            GameTheme.TextColor, 14);
         SetRect(select.GetComponent<RectTransform>(), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
             new Vector2(-56f, 6f), new Vector2(104f, 26f));
-        select.interactable = hasSkin && SkinLock.CanChangeLocal;
-        select.onClick.AddListener(() => SelectBrowsedSlot(slot));
+        if (_pendingImport != null) {
+            select.interactable = SkinLock.CanChangeLocal && !MpSkinSync.IsCoolingDown;
+            select.onClick.AddListener(() => InstallPendingImport(slot));
+        } else {
+            select.interactable = hasSkin && SkinLock.CanChangeLocal;
+            select.onClick.AddListener(() => SelectBrowsedSlot(slot));
+        }
         _cardSelectButtons[slot] = select;
 
         Button switchButton = CreateButton(card.transform, "Switch", SkinLocale.T("Switch", "更换"), GameTheme.SuccessColor, 14);
@@ -672,6 +784,14 @@ internal static class SkinMenuUI {
 
     private static Sprite LoadHeadPreview(string slot) {
         string root = SpriteReplacerPlugin.SlotDirectory(slot, _browseSpecies);
+        string editor = SkinEditorArtwork.Find(root);
+        if (editor != null && SkinEditorArtwork.TryRead(editor, _browseSpecies, out var art, out _)) {
+            Sprite preview = SkinCatalogBrowser.PreviewFromArt(art, _browseSpecies);
+            if (preview != null) {
+                _editorPreviews.Add(preview);
+                return preview;
+            }
+        }
         string path = Path.Combine(root, "Head", "experimentHead.png");
         if (!File.Exists(path)) {
             path = Path.Combine(root, "Head", "experimentHeadBack.png");
@@ -718,6 +838,13 @@ internal static class SkinMenuUI {
     }
 
     private static void ClearPreviewTextures() {
+        foreach (Sprite sprite in _editorPreviews) {
+            if (sprite != null) {
+                UnityEngine.Object.Destroy(sprite.texture);
+                UnityEngine.Object.Destroy(sprite);
+            }
+        }
+        _editorPreviews.Clear();
         foreach (Texture2D texture in _previewTextures) {
             if (texture != null) {
                 UnityEngine.Object.Destroy(texture);
@@ -727,11 +854,15 @@ internal static class SkinMenuUI {
     }
 
     private static void ClosePopup() {
+        _pendingImport = null;
+        _pendingImportName = null;
         SetPopupVisible(false);
     }
 
     private static void SetPopupVisible(bool visible) {
         try {
+            if (!visible)
+                SkinCatalogBrowser.Close();
             if (_popupWindow != null) {
                 _popupWindow.SetActive(visible);
             }
@@ -741,7 +872,7 @@ internal static class SkinMenuUI {
             }
 
             if (visible) {
-                int live = SpriteReplacerPlugin.ActiveSpecies;
+                int live = _pendingImport != null ? _pendingImportSpecies : SpriteReplacerPlugin.ActiveSpecies;
                 if (_browseSpecies != live) {
                     _browseSpecies = live;
                     RefreshSpeciesTabs();

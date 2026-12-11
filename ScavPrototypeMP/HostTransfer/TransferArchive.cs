@@ -97,8 +97,10 @@ namespace Together
             var rules = JObject.Parse(File.ReadAllText(Path.Combine(root, "mp_rules.json")));
             rules.Remove(FreshHostKey);
             rules["LEVEL"] = false; rules["MODIFIER"] = -1; rules["PLRPOS"] = new JObject();
+            rules.Remove("PLRPOSE");
 #if FULLGAME
             rules.Remove(SavedLayerModifier.GravityKey);
+            rules.Remove(TpDoors.SaveKey);
 #endif
             using (var output = new MemoryStream())
             {
@@ -272,6 +274,16 @@ namespace Together
             if (Directory.Exists(root)) Directory.Move(root, backup);
             try { Directory.Move(stage, root); }
             catch { if (!Directory.Exists(root) && Directory.Exists(backup)) Directory.Move(backup, root); throw; }
+        }
+
+        internal static void RevertInstall(string root, string id)
+        {
+            string recovery = RecoveryFolder(root, id);
+            string installed = Path.Combine(recovery, "uncommitted-save");
+            string backup = Path.Combine(recovery, "previous-save");
+            Directory.Move(root, installed);
+            try { if (Directory.Exists(backup)) Directory.Move(backup, root); }
+            catch { Directory.Move(installed, root); throw; }
         }
     }
 }

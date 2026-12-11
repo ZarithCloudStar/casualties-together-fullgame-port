@@ -225,6 +225,13 @@ depthLabel.text = Util.UnitsDistance(totalDepthMeters);
 }
 
 //override some UI
+[HarmonyPatch(typeof(PlayerCamera), "Start")]
+static class DedicatedPlayerCameraPatch {
+static void Postfix(PlayerCamera __instance) {
+if (DedicatedServer.Active) __instance.enabled = false;
+}
+}
+
 [HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.Update))]
 public static class PlayerCamera_Update_MultiplayerPatch {
 static bool prev_radialOpen = false;
@@ -558,7 +565,7 @@ num = ClientMain.ServerWorldState.timeScale.Value;
 }
 
 // together-sleep owns timescale; don't let DisableTimeManipulation snap it back to 1
-bool lobbySleeping = ServerMain.CheckIfEveryoneIsSleeping() && !Multiplayer.rules.DisableSleep;
+bool lobbySleeping = ServerMain.CheckIfEveryoneIsSleeping();
 if (lobbySleeping) {
 num = ServerMain.SleepEnergySpeedMult;
 }
@@ -669,17 +676,46 @@ return true;
 [HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.HandleWhileDragging))]
 static class PlayerCamera_HandleWhileDragging_MultiplayerPatch {
 
-static bool draining_liquid = false;
+static SyncInfo pendingDrain;
+static object drainTransport;
+static float pendingTotal, nextDrain;
 
-static void Prefix(PlayerCamera __instance, ref bool __state, List<RaycastResult> uiCasts) {
-__state = __instance.radialOpen;
+static void Prefix(PlayerCamera __instance, List<RaycastResult> uiCasts,
+    out (bool Radial, WaterContainerItem Water, float Before) __state) {
+    __state = (__instance.radialOpen, null, 0);
+    if (!Net.IsRunning || __instance.dragItem == null ||
+        !uiCasts.Any(hit => hit.gameObject == __instance.liquidDrainObject) ||
+        !__instance.dragItem.TryGetComponent<WaterContainerItem>(out var water))
+        return;
+    __state = (__instance.radialOpen, water, water.CurrentTotal);
 }
 
-static void Postfix(PlayerCamera __instance, ref bool __state, List<RaycastResult> uiCasts) {
+static void Postfix(PlayerCamera __instance, (bool Radial, WaterContainerItem Water, float Before) __state,
+    List<RaycastResult> uiCasts) {
+if (!ReferenceEquals(drainTransport, Net.Transport)) {
+    drainTransport = Net.Transport;
+    pendingDrain = null;
+    nextDrain = 0;
+}
 if (!Net.IsRunning) return;
 
 var pc = __instance;
 var body = pc.body;
+var water = __state.Water;
+bool changed = water != null && water.CurrentTotal < __state.Before;
+if (changed && Net.IsServer)
+    ItemSync.RemoveEmptyTemporaryBottle(water);
+if (Net.IsClient) {
+    if (changed && ItemSync.TryGetSyncInfo(water.item, out var sync)) {
+        if (pendingDrain != null && pendingDrain != sync)
+            FlushDrain();
+        pendingDrain = sync;
+        pendingTotal = water.CurrentTotal;
+        sync.SetIgnoreTimeForRoundTrip();
+    }
+    if (pendingDrain != null && (!changed || pendingTotal <= 0f || Time.unscaledTime >= nextDrain))
+        FlushDrain();
+}
 
 if (__instance.radialOpen) {
 if (InvButton_get_body_MultiplayerPatch.focused_body != null) {
@@ -707,7 +743,7 @@ InvButton_get_body_MultiplayerPatch.focused_body_position_smooth = __instance.ra
 
 
 // player just opened radial menu, but like ima try without it to be able to interact with players and radial menu closes automatically
-if (!__state && __instance.radialOpen && !Util.IsInWoundView()) {
+if (!__state.Radial && __instance.radialOpen && !Util.IsInWoundView()) {
 
 // OG: PlayerCamera.TryPickupFromWorld()
 Component collider2D = Physics2D.OverlapPoint(Camera.main.ScreenToWorldPoint(Input.mousePosition), LayerMask.GetMask("Body", "Limb"));
@@ -726,7 +762,11 @@ return;
 if (!targetbody.IsBodyLocal() && targetbody.TryGetNetBody(out var nb)) {
 __instance.radialOpen = false;
 
-if (UIInGame.interaction_menu_target_body == null) {
+if (UIInGame.interaction_menu_target_body == null
+#if FULLGAME
+    && PlayerRadial.ClosedFrame != Time.frameCount
+#endif
+) {
 UIInGame.StartPlayerInteractionMenu(nb);
 }
 } else {
@@ -736,39 +776,6 @@ __instance.radialOpen = false;
 }
 
 }
-} else {
-var currently_draining = false;
-var dragItem = __instance.dragItem;
-
-// check if hovering over liquid draining button
-foreach (RaycastResult uiCast in uiCasts) {
-
-if (uiCast.gameObject == __instance.liquidDrainObject) {
-//OG:  PlayerCamera.HandleWhileDragging  V5t4 + LiquidAffect check
-if ((bool)__instance.dragItem && !dragItem.IsInWater()) {
-
-if (ItemSync.TryGetSyncInfo(__instance.dragItem, out var si)) {
-si.SetIgnoreTimeForRoundTrip();
-}
-
-WaterContainerItem component = __instance.dragItem.GetComponent<WaterContainerItem>();
-//component.Drain(component.CalculateDrain(0.2f * Time.deltaTime * component.Capacity)); done by the original
-
-currently_draining = component.CurrentTotal > 0;
-}
-break;
-}
-}
-
-if (draining_liquid && !currently_draining) {
-if (Net.IsClient && __instance.dragItem && ItemSync.TryGetSyncInfo(__instance.dragItem, out var si) && si.IsLiquidContainer()) {
-#if !RELEASE
-Plugin.log.LogWarning($"PlayerCamera_HandleWhileDragging_MultiplayerPatch {__instance.dragItem}");
-#endif
-Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_DrainWaterContainer, si.syncId, si.liquidcontainer.CurrentTotal, true);
-}
-}
-draining_liquid = currently_draining;
 }
 
 // close interaction menu if dragging too far
@@ -784,6 +791,15 @@ UIInGame.StopPlayerInteractionMenu();
 }
 
 
+static void FlushDrain() {
+    if (pendingDrain == null)
+        return;
+    if (!pendingDrain.IsDestroyed)
+        Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_DrainWaterContainer, pendingDrain.syncId, pendingTotal, true);
+    pendingDrain = null;
+    nextDrain = Time.unscaledTime + 0.15f;
+}
+
 [ServerReceiver((byte)NetmsgId.SERVER_DrainWaterContainer)]
 static void Server_DrainWaterContainer(knetid clientId, LiteNetLib.Utils.NetDataReader reader) {
 
@@ -793,7 +809,8 @@ reader.Get(out float newtotal);
 #if DEBUG
 log.l($"received DrainWaterContainer  new ml:{newtotal} ");
 #endif
-if (ScavPlayer.TryGetPlayerAndBodyFromClientId(clientId, out var plr, out var body) &&
+if (Util.IsWorldGenerated() && FluidManager.main != null &&
+ScavPlayer.TryGetPlayerAndBodyFromClientId(clientId, out _, out var body) && body.conscious &&
 ItemSync.TryGetItemSyncInfo(watercontainer_syncid, out var si) && si.IsLiquidContainer() && Util.IsFinite(newtotal) &&
 ItemSync.CheckIfBodyReachThisItem(si, body)
 ) {
@@ -801,9 +818,11 @@ var lq = si.liquidcontainer;
 
 var curtotal = si.liquidcontainer.CurrentTotal;
 
-if (!lq.item.IsInWater() && newtotal >= 0f && curtotal > newtotal) {
+if (!FluidManager.main.HasLiquid(WorldGeneration.world.WorldToBlockPos(lq.item.transform.position)) &&
+    newtotal >= 0f && curtotal > newtotal) {
 
 lq.Drain(lq.CalculateDrain(curtotal - newtotal));
+ItemSync.RemoveEmptyTemporaryBottle(lq);
 
 }
 }

@@ -78,13 +78,37 @@ internal sealed class SaveSlotStore {
         AtomicJson(Path.Combine(root, "active_slot.json"), slot);
     }
     internal void Publish(int slot, Meta meta, string source, Action<string> writeAndValidate) {
-        lock (gate) PublishCore(slot, meta, source, writeAndValidate);
+        lock (gate) {
+            using var writerLock = LockWriter();
+            PublishCore(slot, meta, source, writeAndValidate);
+        }
     }
-    void PublishCore(int slot, Meta meta, string source, Action<string> writeAndValidate) {
+    FileStream LockWriter() {
+        Directory.CreateDirectory(root);
+        return new FileStream(Path.Combine(root, ".slot-writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+    internal Action PublishTransfer(int slot, Meta meta, string source, Action<string> validate) {
+        lock (gate) {
+            using var writerLock = LockWriter();
+            var previous = ReadCore(slot);
+            string generation = PublishCore(slot, meta, source, validate);
+            return () => {
+                lock (gate) {
+                    using var rollbackLock = LockWriter();
+                    if (ReadCore(slot)?.generation != generation)
+                        throw new IOException("The receiving slot changed during handoff.");
+                    string index = Path.Combine(Slot(slot), "current.json");
+                    if (previous == null) File.Delete(index);
+                    else AtomicJson(index, previous);
+                }
+            };
+        }
+    }
+
+    string PublishCore(int slot, Meta meta, string source, Action<string> writeAndValidate) {
         meta.name = CleanName(meta.name);
         string parent = Slot(slot);
         Directory.CreateDirectory(parent);
-        using var writerLock = new FileStream(Path.Combine(root, ".slot-writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         string previous = null;
         try { previous = Read(slot)?.generation; } catch { /* Explicit overwrite can repair a corrupt head. */ }
         string generation = Guid.NewGuid().ToString("N");
@@ -117,6 +141,7 @@ internal sealed class SaveSlotStore {
             if (Directory.Exists(staging)) { try { Directory.Delete(staging, true); } catch { } }
             if (!published && Directory.Exists(destination)) { try { Directory.Delete(destination, true); } catch { } }
         }
+        return generation;
     }
     internal void PrepareLoad(int slot, Action<string> validate) {
         lock (gate) PrepareLoadCore(slot, validate);

@@ -35,4 +35,7 @@ internal enum PortMsgId : ushort {
     CLIENT_ModSyncError = 287,
     CLIENT_RemindReady = 288,
     CLIENT_UnlockAchievement = 289,
+    SERVER_NanoScannerUse = 290,
+    SERVER_RequestNanoScannerState = 291,
+    CLIENT_NanoScannerState = 292,
 }

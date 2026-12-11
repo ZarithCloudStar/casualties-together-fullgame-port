@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Unity.VisualScripting;
 using UnityEngine;
-using KrokV5Optimization;
 
 namespace Together;
 
@@ -73,6 +72,7 @@ void Update() {
 
 
 if (!Net.IsRunning) { return; }
+MedicalChat.RecheckAuditAccess();
 
 if (scrollbar_area != null) {
 if (UnityEngine.Input.GetKeyDown(KeyCode.Mouse0) && UIBullshit.IsCursorInGUIRect((Rect)Chat.scrollbar_area)) {
@@ -98,6 +98,7 @@ return;
 focustime = Time.realtimeSinceStartupAsDouble;
 if (InputDisabled) return;
 
+medicalPane = false;
 UpdateMessageDistortPreview();
 CHAT_textbox_input_focused = true;
 CHATforceinputfocus = true;
@@ -130,17 +131,25 @@ _chatinput_changed = false;
 
 if (Util.TryGetLocalBody(out var locbody)) {
 
-_preview_distorted_message = locbody.talker.DistortString(CHAT_current_input);
+string preview = DistortPlayerSpeech(locbody, CHAT_current_input);
+_preview_distorted_message = ChatItemLinks.Mask(preview, out var links);
 
 if (locbody.TryGetComponent(out NetBody nb)) {
 string ggggg = "test";
 nb.HearinglossDistortMessage(ScavPlayer.LocalPlayer.netBody, ref _preview_distorted_message, ref ggggg);
 }
 
+_preview_distorted_message = ChatItemLinks.Restore(preview, _preview_distorted_message, links);
 } else {
 _preview_distorted_message = "";
 }
+}
 
+static string DistortPlayerSpeech(Body body, string message) {
+if (!body.conscious || (Multiplayer.rules.MindwipeDisablesChat && body.IsMindwiped()))
+return body.talker.DistortString(ChatItemLinks.Render(message, out _));
+string masked = ChatItemLinks.Mask(message, out var links);
+return ChatItemLinks.Restore(message, body.talker.DistortString(masked), links);
 }
 
 
@@ -175,463 +184,327 @@ static bool _chatinput_changed = false;
 static float _chatinput_timer = 0;
 static string _preview_distorted_message = "";
 
-// called from the main component
+// Use the same content, style and rectangle width for measuring, painting and item hit testing.
+static readonly GUIContent bodyContent = new();
+static readonly GUIContent nameContent = new();
+static readonly GUIContent tabContent = new();
+static GUISkin chatSkin;
+static GUIStyle bodyStyle, nameStyle, tabStyle, inputStyle;
 
-// icons sit in the column before the text. the label width is whatever is left.
-static float ChatIconStrip(ScavPlayer plr) {
-if (plr == null)
-return 0f;
-float step = _GUI_RealChatFontsize + (int)(8f * UIBullshit.uiScale);
-float w = 0f;
-foreach (var tag in plr.KnownUserTagIcons)
-w += step;
-if (plr.IconAnySmallToLarge != null)
-w += step;
-return w;
+static void PrepareChatStyles(float scale) {
+    if (chatSkin != GUI.skin || bodyStyle == null) {
+        chatSkin = GUI.skin;
+        bodyStyle = new GUIStyle(chatSkin.label) {
+            alignment = TextAnchor.UpperLeft, wordWrap = true, clipping = TextClipping.Clip,
+            fixedHeight = 0, fixedWidth = 0, padding = new RectOffset(),
+        };
+        nameStyle = new GUIStyle(bodyStyle) { richText = true };
+        tabStyle = new GUIStyle(bodyStyle) { richText = false, alignment = TextAnchor.MiddleCenter };
+        inputStyle = new GUIStyle(chatSkin.textField) {
+            alignment = TextAnchor.MiddleLeft, fixedHeight = 0, fixedWidth = 0, richText = false,
+        };
+    }
+    Font face = UIBullshit.FocusedChatFont() ?? chatSkin.label.font ?? chatSkin.font;
+    bodyStyle.font = nameStyle.font = tabStyle.font = inputStyle.font = face;
+    bodyStyle.fontSize = nameStyle.fontSize = tabStyle.fontSize = inputStyle.fontSize = _GUI_RealChatFontsize;
+    int inset = Mathf.Max(2, Mathf.RoundToInt(5 * scale));
+    tabStyle.padding.left = tabStyle.padding.right = inset;
+    tabStyle.padding.top = tabStyle.padding.bottom = inset;
 }
 
-// same width _GUI_ChatDrawMessage hands the label. a wider guess treats a short second line as one line, and it paints over the next message.
-static void MeasureChatLine(ChatMsgContainer text, float columnWidth) {
-text.namesize = GUI.skin.label.CalcSize(FixGuiContent.Content(text.result_nametag, 9));
-float icons = ChatIconStrip(text.plr);
-float drawColumn = Mathf.Max(1f, columnWidth - icons);
-float nametag = text.namesize.x + 1f + icons;
-int spaces = Mathf.Max(0, Mathf.CeilToInt((nametag - drawColumn * 0.1f) / _GUI_SizeOfSpace.x));
-text.msg2 = new string(' ', spaces) + text.msg;
-text.height = GUI.skin.label.CalcHeight(FixGuiContent.Content(text.msg2, 10), drawColumn * 0.91f);
+static float IconStep => _GUI_RealChatFontsize + Mathf.Max(2, 4 * UIBullshit.uiScale);
+
+static float ChatIconStrip(ScavPlayer player) {
+    if (player == null)
+        return 0;
+    float width = player.IconAnySmallToLarge != null ? IconStep : 0;
+    foreach (var icon in player.KnownUserTagIcons)
+        width += IconStep;
+    return width;
 }
 
-static float MeasureHistory(float columnWidth) {
-float total = 0f;
-foreach (var text in CHAT_LOG.JustGiveTheQueue()) {
-MeasureChatLine(text, columnWidth);
-total += text.height;
-}
-return total;
-}
-
-static void _GUI_ChatDrawMessage(ChatMsgContainer textinfo, float real_pos_X, ref float this_y, float chathistory_area_width, float texthiehgt) {
-
-float space_used = 0;
-chathistory_area_width -= ChatIconStrip(textinfo.plr);
-
-if (textinfo.plr != null ) {
-
-var pic_size_on_axis = _GUI_RealChatFontsize;
-Rect rect = new Rect(real_pos_X + space_used, this_y + 1f, pic_size_on_axis, pic_size_on_axis);
-var spacing_gap = (int)(8f * UIBullshit.uiScale);
-var full_tag_size_x = pic_size_on_axis + spacing_gap;
-
-foreach (var tagimage in textinfo.plr.KnownUserTagIcons) {
-rect.x = real_pos_X + space_used;
-
-GUI.DrawTexture(rect, tagimage.texture);
-
-space_used += full_tag_size_x;
+static float MeasureHistory(float width, float gap) {
+    float total = 0;
+    foreach (var entry in ActiveHistory.JustGiveTheQueue()) {
+        nameContent.text = entry.result_nametag;
+        entry.iconsWidth = entry.lineOnly ? 0 : Mathf.Min(ChatIconStrip(entry.plr), width * 0.4f);
+        entry.nameWidth = entry.lineOnly ? 0 : Mathf.Min(width - entry.iconsWidth, nameStyle.CalcSize(nameContent).x);
+        entry.nameHeight = entry.lineOnly ? 0 : Mathf.Ceil(nameStyle.CalcHeight(nameContent, Mathf.Max(1, entry.nameWidth)));
+        float nameEnd = entry.iconsWidth + entry.nameWidth + gap;
+        bool ownLine = !entry.lineOnly && nameEnd > width * 0.46f;
+        entry.bodyOffset = entry.lineOnly || ownLine ? 0 : nameEnd;
+        float headerHeight = Mathf.Max(entry.nameHeight, entry.iconsWidth > 0 ? _GUI_RealChatFontsize : 0);
+        entry.bodyTop = ownLine ? headerHeight + gap : 0;
+        bodyStyle.richText = !entry.lineOnly && entry.rich;
+        bodyContent.text = entry.msg;
+        entry.bodyHeight = Mathf.Ceil(bodyStyle.CalcHeight(bodyContent, Mathf.Max(1, width - entry.bodyOffset)));
+        entry.height = Mathf.Max(headerHeight, entry.bodyTop + entry.bodyHeight) + gap;
+        total += entry.height;
+    }
+    return total;
 }
 
-var profilepic = textinfo.plr.IconAnySmallToLarge;
-if (profilepic != null) {
-rect.x = real_pos_X + space_used;
+static void DrawChatMessage(ChatMsgContainer entry, Rect clip, float y) {
+    if (!entry.lineOnly) {
+        float x = 0;
+        float size = _GUI_RealChatFontsize;
+        void DrawIcon(Texture texture) {
+            if (texture != null && x + size <= entry.iconsWidth) {
+                GUI.DrawTexture(new Rect(x, y, size, size), texture);
+                x += IconStep;
+            }
+        }
+        if (entry.plr != null) {
+            foreach (var icon in entry.plr.KnownUserTagIcons)
+                DrawIcon(icon.texture);
+            DrawIcon(entry.plr.IconAnySmallToLarge);
+        }
+        nameContent.text = entry.result_nametag;
+        GUI.Label(new Rect(entry.iconsWidth, y, entry.nameWidth, entry.nameHeight), nameContent, nameStyle);
+    }
 
-GUI.DrawTexture(rect, profilepic);
-
-space_used += full_tag_size_x;
-}
-}
-
-GUI.skin.label.richText = true;
-GUI.Label(new Rect(real_pos_X + space_used, this_y, textinfo.namesize.x, textinfo.namesize.y), textinfo.result_nametag);
-space_used += textinfo.namesize.x;
-
-GUI.skin.label.richText = textinfo.rich;
-GUI.skin.label.wordWrap = true;
-GUI.Label(new Rect(real_pos_X + chathistory_area_width * 0.1f, this_y, chathistory_area_width * 0.91f, texthiehgt + textinfo.namesize.y*2), textinfo.msg2);
-}
-static Vector2 _GUI_SizeOfSpace = Vector2.one;
-public static int _GUI_RealChatFontsize => Mathf.RoundToInt(UIBullshit.GetCurFontSize() * 0.82f * SETTING_scale);
-// true when the box, history, or input will paint. does not touch GUI.skin.
-internal static bool WantsGui()
-{
-bool forceSettings = !Net.IsRunning && UIMainMenu.IsInSettings() && UIMainMenu.cur_settings_tab == UIMainMenu._chat_setting_tab;
-if ((!forceSettings && (!Net.IsRunning || Con._DEV_HIDEHUD))
-|| SETTING_scale <= 0 || SETTING_sizeY <= 0 || SETTING_sizeX <= 0)
-return false;
-
-if (CHATforceinputfocus || CHAT_textbox_input_focused)
-return true;
-if (Time.realtimeSinceStartupAsDouble - focustime < 5.0)
-return true;
-
-float finalScale = SETTING_scale * UIBullshit.uiScale;
-float areaWidth = DEV_CHAT_FULL_WIDTH * finalScale * SETTING_sizeX;
-float areaHeight = Mathf.Max(0f, DEV_CHAT_HISTORY_HEIGHT * finalScale * SETTING_sizeY);
-float textHeight = DEV_CHAT_TEXTFIELD_HEIGHT * finalScale;
-float x = (Screen.width - areaWidth) * SETTING_posX;
-float y = (Screen.height - areaHeight - textHeight) * SETTING_posY;
-var window = new Rect(x, y, areaWidth, areaHeight + textHeight);
-window.xMin -= 50f;
-window.xMax += 50f;
-window.yMin -= 50f;
-window.yMax += 50f;
-mouse_is_in_chat_area = UIBullshit.IsCursorInGUIRect(window);
-return mouse_is_in_chat_area;
+    bodyStyle.richText = !entry.lineOnly && entry.rich;
+    bodyContent.text = entry.msg;
+    var label = new Rect(entry.bodyOffset, y + entry.bodyTop, Mathf.Max(1, clip.width - entry.bodyOffset), entry.bodyHeight);
+    GUI.Label(label, bodyContent, bodyStyle);
+    ChatItemLinks.DrawLinks(label, clip, bodyContent, bodyStyle, entry.links);
 }
 
-internal static void _GUI_DrawChat()
-{
-var is_forceshow_in_settings = (!Net.IsRunning && UIMainMenu.IsInSettings() && UIMainMenu.cur_settings_tab == UIMainMenu._chat_setting_tab);
+public static int _GUI_RealChatFontsize => Mathf.Max(11, UIBullshit.GetCurFontSize(0.82f * SETTING_scale));
 
-if ((
-!is_forceshow_in_settings
-&& (!Net.IsRunning || Con._DEV_HIDEHUD)
-)
-|| (SETTING_scale <= 0 || SETTING_sizeY <= 0 || SETTING_sizeX <= 0)
-) {
-CHATforceinputfocus = false;
-CHAT_textbox_input_focused = false;
-return;
+static Rect ChatWindow() {
+    float scale = SETTING_scale * UIBullshit.uiScale;
+    float width = Mathf.Min(Screen.width, Mathf.Max(_GUI_RealChatFontsize * 12, DEV_CHAT_FULL_WIDTH * scale * SETTING_sizeX));
+    float inputHeight = Mathf.Max(_GUI_RealChatFontsize * 1.6f, DEV_CHAT_TEXTFIELD_HEIGHT * scale);
+    float height = Mathf.Min(Screen.height, Mathf.Max(_GUI_RealChatFontsize * 4, DEV_CHAT_HISTORY_HEIGHT * scale * SETTING_sizeY) + inputHeight);
+    return new Rect((Screen.width - width) * SETTING_posX, (Screen.height - height) * SETTING_posY, width, height);
 }
 
-// hidden chat used to rewrite label and text-field styles on every repaint.
-if (!WantsGui())
-return;
+static bool PreviewInSettings => !Net.IsRunning && UIMainMenu.IsInSettings() &&
+    UIMainMenu.cur_settings_tab == UIMainMenu._chat_setting_tab;
+static bool ChatVisible => (PreviewInSettings || (Net.IsRunning && !Con._DEV_HIDEHUD)) &&
+    SETTING_scale > 0 && SETTING_sizeX > 0 && SETTING_sizeY > 0;
 
-var ogwordwrap = GUI.skin.label.wordWrap;
-var ogfontsize = GUI.skin.label.fontSize;
-var ogboxfontsize = GUI.skin.box.fontSize;
-var ogtextfieldfontsize = GUI.skin.textField.fontSize;
-// keep the typing face when the box is only popped up, or the console has taken focus
-bool pinnedfont = UIBullshit.PushFocusedChatFont(out var oglabelfont, out var ogboxfont, out var ogfieldfont);
-try {
-if (InputDisabled) {
-CHATforceinputfocus = false;
-CHAT_textbox_input_focused = false;
-if (GUI.GetNameOfFocusedControl() == CHAT_TEXTFIELD_CONTROLNAME) GUI.FocusControl("");
+// This query also runs outside OnGUI.
+internal static bool WantsGui() {
+    if (!ChatVisible)
+        return false;
+    var window = ChatWindow();
+    float hoverPadding = Mathf.Max(16, 35 * UIBullshit.uiScale);
+    window.min -= Vector2.one * hoverPadding;
+    window.max += Vector2.one * hoverPadding;
+    mouse_is_in_chat_area = UIBullshit.IsCursorInGUIRect(window);
+    return HasDraftFocus || mouse_is_in_chat_area || Time.realtimeSinceStartupAsDouble - focustime < 5;
 }
 
-var real_chat_fontsize = _GUI_RealChatFontsize;
+internal static void _GUI_DrawChat() {
+    if (!ChatVisible) {
+        CHATforceinputfocus = CHAT_textbox_input_focused = false;
+        scrollbar_area = null;
+        return;
+    }
+    if (!WantsGui()) {
+        scrollbar_area = null;
+        return;
+    }
+    ChatItemLinks.BeginGui();
+    MedicalChat.RecheckAuditAccess();
+    float scale = SETTING_scale * UIBullshit.uiScale;
+    PrepareChatStyles(scale);
+    Rect window = ChatWindow();
+    if (window.Contains(Event.current.mousePosition))
+        ShowChat();
 
-var final_scale = SETTING_scale * UIBullshit.uiScale;
+    ChatItemLinks.TrackTarget(window);
+    float inputHeight = Mathf.Max(inputStyle.lineHeight + inputStyle.padding.vertical, DEV_CHAT_TEXTFIELD_HEIGHT * scale);
+    var input = new Rect(window.x, window.yMax - inputHeight, window.width, inputHeight);
+    var history = Rect.MinMaxRect(window.x, window.y, window.xMax, input.y);
+    Rect tabRow = default;
+    if (Net.IsRunning) {
+        float half = window.width * 0.5f;
+        tabContent.text = Lang.Get("p6_chat_tab");
+        float leftHeight = tabStyle.CalcHeight(tabContent, half);
+        tabContent.text = Lang.Get("p6_chat_med_tab") + " *";
+        float tabs = Mathf.Ceil(Mathf.Max(leftHeight, tabStyle.CalcHeight(tabContent, half)));
+        tabRow = new Rect(window.x, window.y, window.width, tabs);
+        DrawChatTabs(tabRow);
+        history.yMin += tabs;
+        if (medicalPane)
+            history.yMax = window.yMax;
+    }
+    if (!medicalPane) {
+        DrawChatInput(input);
+        DrawSpeechPreview(input, ref history);
+    }
 
-GUI.skin.label.fontSize = (real_chat_fontsize);
-GUI.skin.box.fontSize = (real_chat_fontsize);
-GUI.skin.textField.fontSize = (real_chat_fontsize);
-// mp-chatbox-pos 100 100 100 100 70
+    if (history.height <= 0) {
+        scrollbar_area = null;
+        return;
+    }
+    UIBullshit._GUI_9SlicePanel(history, 1, 0.65f, false, UIBullshit.unscaled_uiBlockNano);
+    float inset = Mathf.Min(Mathf.Max(2, 5 * scale), history.height * 0.25f);
+    history.min += Vector2.one * inset;
+    history.max -= Vector2.one * inset;
+    float gap = Mathf.Max(2, 4 * scale);
+    float total = MeasureHistory(history.width, gap);
+    if (total > history.height) {
+        float width = Mathf.Max(8, GUI.skin.verticalScrollbar.fixedWidth);
+        var scrollbar = new Rect(history.xMax - width, history.y, width, history.height);
+        scrollbar_area = scrollbar;
+        history.xMax = Mathf.Max(history.x + 1, scrollbar.x - gap);
+        total = MeasureHistory(history.width, gap);
+        ActiveScroll = GUI.VerticalScrollbar(scrollbar, Mathf.Clamp(ActiveScroll, 0, total - history.height), history.height, total, 0);
+    } else {
+        ActiveScroll = 0;
+        scrollbar_area = null;
+    }
 
-var areawidth = DEV_CHAT_FULL_WIDTH * final_scale * SETTING_sizeX;
-var areaheight = Mathf.Max(0, DEV_CHAT_HISTORY_HEIGHT * final_scale * SETTING_sizeY);
-
-var textareaheight = DEV_CHAT_TEXTFIELD_HEIGHT * final_scale;
-
-var real_pos_X = (Screen.width - areawidth) * SETTING_posX;
-var real_pos_Y = (Screen.height - areaheight - textareaheight) * SETTING_posY;
-
-var chathistory_area = new Rect(real_pos_X, real_pos_Y, areawidth, areaheight);
-var chatinputrect = new Rect(real_pos_X, real_pos_Y + areaheight, areawidth, textareaheight);
-if (InputDisabled && Time.realtimeSinceStartupAsDouble - focustime < 5f)
-GUI.Label(chatinputrect, "Text chat disabled. Host: krok rule EnableChatbox true");
-
-
-var chatareawidth = areawidth - UIBullshit.uiBlockNanoBorderSize;
-
-
-bool should_show_it_all = false;
-if (Time.realtimeSinceStartupAsDouble - focustime < 5f) {
-should_show_it_all = true;
+    GUI.BeginGroup(history);
+    try {
+        var clip = new Rect(0, 0, history.width, history.height);
+        float y = clip.yMax + ActiveScroll;
+        var queue = ActiveHistory.JustGiveTheQueue();
+        for (int i = queue.Count - 1; i >= 0; i--) {
+            var entry = queue.ElementAt(i);
+            y -= entry.height;
+            if (y + entry.height <= 0)
+                break;
+            if (y < clip.yMax)
+                DrawChatMessage(entry, clip, y);
+        }
+    } finally {
+        GUI.EndGroup();
+    }
+    if (!medicalPane)
+        ChatItemLinks.DrawTooltip(bodyStyle);
+    if (tabRow.width > 0 && Event.current.type == EventType.Repaint && ChatItemLinks.CanInteract)
+        DrawShortcutHint(tabRow);
 }
 
-
-var chatinputrectfocustest = new Rect(chatinputrect);
-chatinputrectfocustest.xMin -= 50;
-chatinputrectfocustest.xMax += 50;
-chatinputrectfocustest.yMin -= 50;
-chatinputrectfocustest.yMax += 50;
-
-if (!InputDisabled && (should_show_it_all || CHATforceinputfocus || CHAT_textbox_input_focused || mouse_is_in_chat_area || UIBullshit.IsCursorInGUIRect(chatinputrectfocustest))) {
-
-if (CHATforceinputfocus) {
-GUI.FocusControl(CHAT_TEXTFIELD_CONTROLNAME);
-CHAT_textbox_input_focused = true;
-CHATforceinputfocus = false;
-};
-
-if (CHAT_textbox_input_focused) {
-
-{
-var curkeycode = Event.current.keyCode;
-if (Event.current.type == EventType.KeyDown && (curkeycode == KeyCode.UpArrow || curkeycode == KeyCode.DownArrow)) {
-
-int historytraverse = 0;
-if (curkeycode == (KeyCode.UpArrow)) {
-historytraverse = (-1);
-}
-if (curkeycode == (KeyCode.DownArrow)) {
-historytraverse = (1);
-}
-if (historytraverse != 0) {
-if (MyMessageLog.Count != 0) {
-MyMessageLog_Index += historytraverse;
-if (MyMessageLog_Index < 0) {
-MyMessageLog_Index = 0;
-} else {
-if (MyMessageLog_Index >= MyMessageLog.Count) {
-MyMessageLog_Index = MyMessageLog.Count - 1;
-} else {
-if (!String.IsNullOrWhiteSpace(CHAT_current_input) && !MyMessageLog.Contains(CHAT_current_input)) {
-MyMessageLog.Enqueue(CHAT_current_input);
-}
-CHAT_current_input = MyMessageLog.ElementAt(MyMessageLog_Index);
-_chatinput_changed = true;
-CHATforceinputfocus = true;
-}
-}
-}
-}
-}
+static void DrawShortcutHint(Rect tabs) {
+    if (!new Rect(tabs.x, tabs.y, tabs.width * 0.5f, tabs.height).Contains(Event.current.mousePosition))
+        return;
+    bodyStyle.richText = false;
+    bodyContent.text = Lang.Get("p6_chat_item_shortcut");
+    float pad = 6 * Mathf.Max(1, UIBullshit.uiScale);
+    float width = Mathf.Min(Screen.width, tabs.width);
+    float height = Mathf.Ceil(bodyStyle.CalcHeight(bodyContent, Mathf.Max(1, width - pad * 2))) + pad * 2;
+    float y = tabs.y >= height ? tabs.y - height : tabs.yMax;
+    var box = new Rect(tabs.x, Mathf.Clamp(y, 0, Mathf.Max(0, Screen.height - height)), width, height);
+    UIBullshit._GUI_9SlicePanel(box, 1, 0.95f, false, UIBullshit.unscaled_uiBlockNano);
+    box.min += Vector2.one * pad;
+    box.max -= Vector2.one * pad;
+    GUI.Label(box, bodyContent, bodyStyle);
 }
 
-GUI.SetNextControlName(CHAT_TEXTFIELD_CONTROLNAME);
-var old = CHAT_current_input;
-CHAT_current_input = GUI.TextField(chatinputrect, CHAT_current_input);
-if (old != CHAT_current_input) {
-_chatinput_changed = true;
-CHATforceinputfocus = true;
-}
-GUI.SetNextControlName("NONE");
-} else {
+static void DrawChatInput(Rect input) {
+    bool canType = !InputDisabled && !Con.IsConsoleOpen() && (!UIMainMenu.IsOpen() || PreviewInSettings);
+    if (!canType) {
+        CHATforceinputfocus = CHAT_textbox_input_focused = false;
+        if (GUI.GetNameOfFocusedControl() == CHAT_TEXTFIELD_CONTROLNAME)
+            GUI.FocusControl("");
+    }
+    if (!canType || !HasDraftFocus) {
+        UIBullshit._GUI_9SlicePanel(input, 1, 0.65f, false, UIBullshit.unscaled_uiBlockNano);
+        var caption = new Rect(input);
+        caption.xMin += inputStyle.padding.left;
+        caption.xMax -= inputStyle.padding.right;
+        tabContent.text = InputDisabled ? Lang.Get("p6_chat_disabled") :
+            string.IsNullOrEmpty(CHAT_current_input) ? string.Format(Lang.Get("chat_keybind"), KeyBinds.GetBindName(CoopKeybinds.chat)) :
+            CHAT_current_input;
+        GUI.Label(caption, tabContent, tabStyle);
+        if (!canType || Event.current.type != EventType.MouseDown ||
+            Event.current.button != 0 || !input.Contains(Event.current.mousePosition))
+            return;
+        CHATforceinputfocus = true;
+    }
 
-UIBullshit._GUI_9SlicePanel(chatinputrect, 1, 0.65f, false, UIBullshit.unscaled_uiBlockNano);
-var smoler = new Rect(chatinputrect);
-smoler.xMin += UIBullshit.uiBlockNanoBorderSize;
-//smoler.min += Vector2.one * UIBullshit.uiBlockNanoBorderSize ;
-//smoler.max -= Vector2.one * UIBullshit.uiBlockNanoBorderSize;
+    if (HasDraftFocus && Event.current.type == EventType.KeyDown) {
+        switch (Event.current.keyCode) {
+            case KeyCode.UpArrow:
+            case KeyCode.DownArrow:
+                if (MyMessageLog.Count > 0) {
+                    int step = Event.current.keyCode == KeyCode.UpArrow ? -1 : 1;
+                    MyMessageLog_Index = Mathf.Clamp(MyMessageLog_Index + step, 0, MyMessageLog.Count - 1);
+                    CHAT_current_input = MyMessageLog.ElementAt(MyMessageLog_Index);
+                    _chatinput_changed = true;
+                }
+                Event.current.Use();
+                break;
+            case KeyCode.Return:
+            case KeyCode.KeypadEnter:
+                if (!string.IsNullOrEmpty(CHAT_current_input))
+                    OnEnteredUserMessage();
+                goto case KeyCode.Escape;
+            case KeyCode.Escape:
+                CHATforceinputfocus = CHAT_textbox_input_focused = false;
+                GUI.FocusControl("");
+                Event.current.Use();
+                break;
+        }
+    }
 
-GUI.skin.label.alignment = TextAnchor.MiddleCenter;
-
-GUI.Label(smoler,
-String.IsNullOrEmpty(CHAT_current_input) ? String.Format(Lang.Get("chat_keybind"), KeyBinds.GetBindName(CoopKeybinds.chat)) : CHAT_current_input
-);
-
-GUI.skin.label.alignment = TextAnchor.UpperLeft;
-
-//if (String.IsNullOrEmpty(CHAT_current_input)) {
-//    GUI.Box(chatinputrect, String.Format(Lang.Get("chat_keybind"), KeyBinds.GetBindName(CoopKeybinds.chat)));
-//} else {
-//    GUI.Box(chatinputrect, CHAT_current_input);
-//}
-}
-
-
-if (CHAT_textbox_input_focused) {
-if (Event.current.keyCode == KeyCode.Escape) {
-
-CHATforceinputfocus = false;
-CHAT_textbox_input_focused = false;
-GUI.FocusControl(""); // unfocus the text box
-
-Event.current.keyCode = KeyCode.None;
-
-} else if (Event.current.keyCode == KeyCode.Return) {
-
-CHATforceinputfocus = false;
-CHAT_textbox_input_focused = false;
-GUI.FocusControl(""); // unfocus the text box
-_chatinput_changed = true;
-
-if (!string.IsNullOrEmpty(CHAT_current_input)) {
-OnEnteredUserMessage();
-}
-Event.current.keyCode = KeyCode.None;
-
-} else {
-
-
-focustime = Time.realtimeSinceStartupAsDouble;
-}
-
-
-if (CHAT_current_input.Count() > MAX_MESSAGE_LENGTH) {
-CHAT_current_input = CHAT_current_input.Substring(0, MAX_MESSAGE_LENGTH);
-}
-}
-
-CHAT_textbox_input_focused = GUI.GetNameOfFocusedControl() == CHAT_TEXTFIELD_CONTROLNAME;
-
-}
-
-
-
-
-
-
-GUI.SetNextControlName("NONE");
-if (_DEV_ENABLE_PREVIEW) {
-try {
-if (
-(
-Util.IsLocalBodyAlive()
-&& CHAT_textbox_input_focused
-&& Multiplayer.rules.SpeechImpairedChat
-&& !String.IsNullOrWhiteSpace(CHAT_current_input)
-&& !CHAT_current_input.StartsWith("/")
-) &&
-(!String.IsNullOrWhiteSpace(_preview_distorted_message) && _preview_distorted_message != CHAT_current_input)
-) {
-
-var torender = Lang.Get("chat_preview") + _preview_distorted_message;
-
-float previewareaheight = Mathf.Max(textareaheight, GUI.skin.label.CalcHeight(FixGuiContent.Content(torender, 7), areawidth));
-
-var chatpreviewrect = new Rect(chatinputrect);
-if (!_DEV_PREVIEW_ON_SIDE) {
-chatpreviewrect.y -= previewareaheight;
-chatpreviewrect.height = previewareaheight;
-chathistory_area.height -= previewareaheight;
-} else {
-chatpreviewrect.y = chatinputrect.yMax - previewareaheight;
-
-if (SETTING_posX > 0.5f) {
-chatpreviewrect.x -= chatpreviewrect.width;
-} else {
-chatpreviewrect.x += chatpreviewrect.width;
+    GUI.SetNextControlName(CHAT_TEXTFIELD_CONTROLNAME);
+    string draft = GUI.TextField(input, CHAT_current_input, MAX_MESSAGE_LENGTH, inputStyle);
+    if (draft != CHAT_current_input) {
+        CHAT_current_input = draft;
+        _chatinput_changed = true;
+    }
+    // Give the control an ID before requesting focus after a world click or chat hotkey.
+    if (CHATforceinputfocus) {
+        GUI.FocusControl(CHAT_TEXTFIELD_CONTROLNAME);
+        if (GUI.GetNameOfFocusedControl() == CHAT_TEXTFIELD_CONTROLNAME)
+            CHATforceinputfocus = false;
+    }
+    CHAT_textbox_input_focused = GUI.GetNameOfFocusedControl() == CHAT_TEXTFIELD_CONTROLNAME;
+    if (CHAT_textbox_input_focused) {
+        ShowChat();
+    } else if (string.IsNullOrEmpty(CHAT_current_input)) {
+        var label = new Rect(input);
+        label.xMin += inputStyle.padding.left;
+        label.xMax -= inputStyle.padding.right;
+        bodyStyle.richText = false;
+        GUI.Label(label, string.Format(Lang.Get("chat_keybind"), KeyBinds.GetBindName(CoopKeybinds.chat)), bodyStyle);
+    }
 }
 
-chatpreviewrect.height = previewareaheight;
+static void DrawSpeechPreview(Rect input, ref Rect history) {
+    if (!_DEV_ENABLE_PREVIEW || !HasDraftFocus || !Util.IsLocalBodyAlive() || !Multiplayer.rules.SpeechImpairedChat ||
+        string.IsNullOrWhiteSpace(CHAT_current_input) || CHAT_current_input.StartsWith("/") ||
+        string.IsNullOrWhiteSpace(_preview_distorted_message) || _preview_distorted_message == CHAT_current_input)
+        return;
+
+    float inset = Mathf.Max(3, 5 * SETTING_scale * UIBullshit.uiScale);
+    bodyStyle.richText = false;
+    bodyContent.text = Lang.Get("chat_preview") + ChatItemLinks.Render(_preview_distorted_message, out _);
+    float height = Mathf.Ceil(bodyStyle.CalcHeight(bodyContent, Mathf.Max(1, input.width - inset * 2))) + inset * 2;
+    var preview = new Rect(input.x, input.y - height, input.width, height);
+    if (_DEV_PREVIEW_ON_SIDE) {
+        preview.x += SETTING_posX > 0.5f ? -input.width : input.width;
+        preview.y = input.yMax - height;
+    } else {
+        history.yMax = Mathf.Max(history.y, preview.y);
+    }
+    UIBullshit._GUI_9SlicePanel(preview, 1, 0.65f, false, UIBullshit.unscaled_uiBlockNano);
+    preview.min += Vector2.one * inset;
+    preview.max -= Vector2.one * inset;
+    GUI.Label(preview, bodyContent, bodyStyle);
 }
-
-GUI.skin.label.wordWrap = true;
-
-UIBullshit._GUI_9SlicePanel(chatpreviewrect, 1, 0.65f, false, UIBullshit.unscaled_uiBlockNano);
-//GUI.Box(chatpreviewrect, "");
-
-var chatpreviewrect_label = new Rect(chatpreviewrect);
-chatpreviewrect_label.xMin += UIBullshit.uiBlockNanoBorderSize;
-chatpreviewrect_label.xMax -= UIBullshit.uiBlockNanoBorderSize;
-//chatpreviewrect_label.min += Vector2.one * UIBullshit.uiBlockNanoBorderSize;
-//chatpreviewrect_label.max -= Vector2.one * UIBullshit.uiBlockNanoBorderSize;
-
-GUI.Label(chatpreviewrect_label, torender);
-GUI.skin.label.wordWrap = ogwordwrap;
-
-
-}
-} catch (Exception e) {
-log.error("CHAT PREVIEW RENDER ERROR:\n" + e.ToString());
-}
-}
-
-
-
-var full_rect_of_entire_window = new Rect(real_pos_X, chathistory_area.y, areawidth, chatinputrect.yMax - chathistory_area.y);
-
-// check if cursor is in this area to add focustime
-mouse_is_in_chat_area = UIBullshit.IsCursorInGUIRect(full_rect_of_entire_window);
-if (mouse_is_in_chat_area) {
-focustime = Time.realtimeSinceStartupAsDouble;
-}
-
-if (areaheight > 0 && areawidth > 0) {
-if (Time.realtimeSinceStartupAsDouble - focustime < 2f) {
-//GUI.Box(chathistory_area, "");
-UIBullshit._GUI_9SlicePanel(chathistory_area, 1, 0.65f, false, UIBullshit.unscaled_uiBlockNano);
-
-}
-}
-
-
-
-
-
-
-
-
-if (should_show_it_all && areaheight > 0) {
-GUI.SetNextControlName("NONE");
-
-GUI.skin.label.richText = true;
-GUI.skin.label.wordWrap = true;
-
-var textpos_x = real_pos_X + UIBullshit.uiBlockNanoBorderSize;
-
-_GUI_SizeOfSpace = GUI.skin.label.CalcSize(FixGuiContent.Content(" ", 8));
-if (_GUI_SizeOfSpace.x <= 0) {
-_GUI_SizeOfSpace = Vector2.one;
-}
-
-GUI.skin.label.alignment = TextAnchor.UpperLeft;
-
-float full_text_height = MeasureHistory(chatareawidth);
-
-if (full_text_height > areaheight) {
-var ogwidth = GUI.skin.verticalSlider.fixedWidth;
-GUI.skin.verticalSlider.fixedWidth = GUI.skin.verticalSlider.fixedWidth / UIBullshit.uiScale * final_scale;
-var scrollbarwidth = GUI.skin.verticalSlider.fixedWidth;
-chatareawidth = Mathf.Max(1f, chatareawidth - scrollbarwidth * 1.05f);
-full_text_height = MeasureHistory(chatareawidth);
-
-var scrollbarrect = new Rect(chathistory_area.xMax - scrollbarwidth, chathistory_area.y, scrollbarwidth, chathistory_area.height);
-scrollbar_area = scrollbarrect;
-
-CHATScrollPosition = GUI.VerticalScrollbar(scrollbarrect, CHATScrollPosition, areaheight, full_text_height, 0f);
-
-GUI.skin.verticalSlider.fixedWidth = ogwidth;
-} else {
-CHATScrollPosition = 0;
-scrollbar_area = null;
-}
-
-
-GUI.skin.label.alignment = TextAnchor.UpperLeft;
-
-var this_y = (chathistory_area.yMax) + CHATScrollPosition;
-
-for (int i = CHAT_LOG.Count - 1; i >= 0; i--) {
-var textinfo = CHAT_LOG.ElementAt(i);
-var texthiehgt = textinfo.height;
-
-this_y -= texthiehgt;
-
-if (this_y <= chatinputrect.y - texthiehgt * 0.8f) {
-if (this_y < chathistory_area.y - texthiehgt) {
-break;
-}
-_GUI_ChatDrawMessage(textinfo, textpos_x, ref this_y, chatareawidth, texthiehgt);
-}
-
-}
-GUI.skin.label.richText = false;
-}
-
-
-
-
-
-} catch (Exception e) {
-log.error("CHAT RENDER ERROR:\n"+ e.ToString());
-}
-
-GUI.skin.label.wordWrap = ogwordwrap;
-GUI.skin.label.fontSize = ogfontsize;
-GUI.skin.box.fontSize = ogboxfontsize;
-GUI.skin.textField.fontSize = ogtextfieldfontsize;
-UIBullshit.PopFocusedChatFont(pinnedfont, oglabelfont, ogboxfont, ogfieldfont);
-}
-
 
 public class ChatMsgContainer {
 public ScavPlayer plr;
 public string name;
 public string tag;
 public string msg;
-public string msg2;
 public string result_nametag;
 public string result_nametag_sanitized;
 public bool rich;
+internal bool lineOnly;
+internal bool medicalAuditOnly;
+internal List<ChatItemLinks.Span> links;
 //public string result;
 //public string result_sanitized;
-public Vector2 namesize;
-public float height;
+internal float iconsWidth, nameWidth, nameHeight, bodyOffset, bodyTop, bodyHeight, height;
 public ChatMsgContainer(in ScavPlayer plr, in string tag, string s, in bool rich = false) {
 this.plr = plr;
 
@@ -663,6 +536,13 @@ result_nametag_sanitized = Multiplayer.SanitizeRichText(result_nametag); ;
 //result = $"[{nnnnnn}]: {msg}";
 //result_sanitized = Multiplayer.SanitizeRichText(result);
 }
+
+internal void ReadItemLinks() {
+msg = ChatItemLinks.Render(msg, out links, addIcons: true);
+}
+
+internal static ChatMsgContainer MedicalLine(string line, bool auditOnly) =>
+new ChatMsgContainer("", null, line) { lineOnly = true, medicalAuditOnly = auditOnly, result_nametag = "" };
 }
 
 
@@ -673,8 +553,87 @@ internal const int MAX_MESSAGES_HISTORY_COUNT = 100;
 private static MaxCapacityQueue<ChatMsgContainer> CHAT_LOG = new(MAX_MESSAGES_HISTORY_COUNT);
 private static string CHAT_current_input = "";
 private static float CHATScrollPosition;
+static bool medicalPane, medicalUnread;
+static float medicalScroll;
+static MaxCapacityQueue<ChatMsgContainer> ActiveHistory => medicalPane ? MedicalChat.History : CHAT_LOG;
+static float ActiveScroll {
+get => medicalPane ? medicalScroll : CHATScrollPosition;
+set { if (medicalPane) medicalScroll = value; else CHATScrollPosition = value; }
+}
 public static bool CHAT_textbox_input_focused = false;
 public static bool CHATforceinputfocus = false;
+
+static void DrawChatTabs(Rect row) {
+    var talk = new Rect(row.x, row.y, row.width * 0.5f, row.height);
+    var medical = new Rect(talk.xMax, row.y, row.width - talk.width, row.height);
+    Color original = GUI.color;
+    bool interact = ChatItemLinks.CanInteract;
+    try {
+        GUI.color = medicalPane ? original * new Color(0.62f, 0.62f, 0.62f) : original;
+        if (interact ? GUI.Button(talk, GUIContent.none) : false)
+            medicalPane = false;
+        else if (!interact)
+            GUI.Box(talk, GUIContent.none);
+        tabContent.text = Lang.Get("p6_chat_tab");
+        GUI.Label(talk, tabContent, tabStyle);
+
+        GUI.color = medicalPane ? original : original * new Color(0.62f, 0.62f, 0.62f);
+        if (interact ? GUI.Button(medical, GUIContent.none) : false) {
+            medicalPane = true;
+            medicalUnread = false;
+            CHAT_textbox_input_focused = CHATforceinputfocus = false;
+            GUI.FocusControl("");
+        } else if (!interact) {
+            GUI.Box(medical, GUIContent.none);
+        }
+        tabContent.text = Lang.Get("p6_chat_med_tab") + (medicalUnread && !medicalPane ? " *" : "");
+        GUI.Label(medical, tabContent, tabStyle);
+    } finally {
+        GUI.color = original;
+    }
+}
+
+internal static void OnMedicalMessage() {
+focustime = Math.Max(focustime, Time.realtimeSinceStartupAsDouble - 2.1f);
+medicalScroll = 0;
+if (!medicalPane) medicalUnread = true;
+}
+
+internal static void OnMedicalAuditRevoked() {
+medicalScroll = 0;
+medicalUnread = false;
+}
+
+internal static void ResetSessionHistory() {
+MedicalChat.Reset();
+ChatItemLinks.Reset();
+foreach (var entry in CHAT_LOG.JustGiveTheQueue())
+entry.links = null;
+medicalPane = medicalUnread = false;
+medicalScroll = 0;
+CHAT_current_input = "";
+MyMessageLog.Clear();
+MyMessageLog_Index = 0;
+CHAT_textbox_input_focused = CHATforceinputfocus = false;
+}
+
+internal static bool HasDraftFocus => CHAT_textbox_input_focused || CHATforceinputfocus;
+
+internal static bool CanInsertItemLink => ChatVisible && !InputDisabled && ChatItemLinks.CanInteract &&
+!CHAT_current_input.StartsWith("/", StringComparison.Ordinal);
+
+internal static bool TryInsertItemLink(Item item) {
+if (!CanInsertItemLink || !ChatItemLinks.TryToken(item, out string token))
+return false;
+string separator = CHAT_current_input.Length == 0 || char.IsWhiteSpace(CHAT_current_input[CHAT_current_input.Length - 1]) ? "" : " ";
+if (CHAT_current_input.Length + separator.Length + token.Length > MAX_MESSAGE_LENGTH)
+return false;
+CHAT_current_input += separator + token;
+medicalPane = false;
+CHAT_textbox_input_focused = CHATforceinputfocus = _chatinput_changed = true;
+ShowChat();
+return true;
+}
 
 
 public static void OnLogMessage() {
@@ -684,6 +643,12 @@ CHATScrollPosition = 0;
 public static void LogMessage(string plrname, string msg, in bool richtext = false) {
 var msgContainer = new ChatMsgContainer(plrname, null, msg, richtext);
 CHAT_LOG.Enqueue(msgContainer);
+OnLogMessage();
+}
+
+static void LogPlayerMessage(ChatMsgContainer message) {
+message.ReadItemLinks();
+CHAT_LOG.Enqueue(message);
 OnLogMessage();
 }
 
@@ -701,6 +666,7 @@ LogMessage(NAMELABEL_LOCALSYSTEM, "Main commands:" +
 "\n/clear // clear chat history" +
 "\n/team [message] // team message (If teams are enabled)" +
 "\n/whisper [plr] [message] // whisper" +
+$"\n{Lang.Get("p6_chat_item_help")}" +
 $"\n// Use console for console commands. ({KeyBinds.GetBindName("console")})"
 );
 
@@ -713,7 +679,7 @@ CHAT_LOG.Clear();
 } else if(cmdname == "team" || cmdname == "t") {
 
 var msg = String.Join(" ", splited.Skip(1));
-InputVerifyChatMessage(msg);
+if (!InputVerifyChatMessage(msg)) return true;
 
 var teammates = new List<ScavPlayer>();
 if (ScavPlayer.LocalPlayer != null) {
@@ -726,8 +692,9 @@ Client_SendChatMessage(msg, true);
 }
 } else if (cmdname == "whisper" || cmdname == "w") {
 
+if (splited.Count < 3) return true;
 var msg = String.Join(" ", splited.Skip(2));
-InputVerifyChatMessage(msg);
+if (!InputVerifyChatMessage(msg)) return true;
 
 if (ScavPlayer.LocalPlayer != null) {
 var targetplr = Con.GetPlayersForCommand(splited[1], ScavPlayer.LocalPlayer, true, true);
@@ -789,10 +756,10 @@ CHAT_current_input = "";
 
 
 
-const ushort MAX_MESSAGE_LENGTH = 150;
+internal const ushort MAX_MESSAGE_LENGTH = 150;
 
 public static bool ValidateChatMessage(in string msg) {
-if (msg.Contains('\r')) {
+if (msg == null || msg.Contains('\r') || msg.Contains('\0')) {
 return false;
 }
 if (msg.Length > MAX_MESSAGE_LENGTH) {
@@ -804,10 +771,13 @@ public static bool CharCanBeReplacedWithBlank(in char c) {
 return !(char.IsWhiteSpace(c) || c == '?' || c == '!' || c == '.' || c == '-');
 }
 
+// 3 is the upstream broadcast medical string. This branch uses a targeted typed record.
+internal const byte PrivateMedicalMessageType = 4;
 enum MessageType :byte {
 PlayerMessage,
 ServerAnnouncement,
-ServerAnnouncementCustomName
+ServerAnnouncementCustomName,
+PrivateMedicalEvent = PrivateMedicalMessageType
 }
 
 
@@ -836,7 +806,7 @@ return name;
 
 
 [ClientReceiver((byte)NetmsgId.CLIENT_ChatMessage, false)]
-static void Client_ChatMessageReceive(knetid _, LiteNetLib.Utils.NetDataReader reader) {
+static void Client_ChatMessageReceive(knetid sender, LiteNetLib.Utils.NetDataReader reader) {
 
 // Read the data
 reader.Get(out byte msgType______________);
@@ -849,6 +819,7 @@ case MessageType.PlayerMessage: {
 reader.Get(out knetid speakerId);
 reader.Get(out string tag);
 reader.Get(out string msg);
+if (!ValidateChatMessage(msg)) return;
 
 string plrname = speakerId.ToString();
 
@@ -857,7 +828,7 @@ if (ScavPlayer.TryGetPlayerFromClientId(speakerId, out var plr)) {
 plrname = plr.playerName;
 
 if (plr.IsAlive()) {
-Talker_Talk_MultiplayerPatch.ForceNoSpeechImpairment(plr.body.talker, msg, true);
+Talker_Talk_MultiplayerPatch.ForceNoSpeechImpairment(plr.body.talker, ChatItemLinks.Render(msg, out _), true);
 }
 }
 
@@ -880,12 +851,11 @@ will_show_this_in_history
 ) {
 Util.PlayUISound(PlayerCamera.UISoundType.MiniClick,0.95f,0.3f);
 
-CHAT_LOG.Enqueue(
+LogPlayerMessage(
 plr != null ?
 new ChatMsgContainer(plr, tag, msg, false) :
 new ChatMsgContainer(plrname, tag, msg, false)
 );
-OnLogMessage();
 }
 
 
@@ -920,6 +890,10 @@ LogMessage(TagName(name,tag), msg, true);
 
 break;
 }
+
+case MessageType.PrivateMedicalEvent:
+MedicalChat.Receive(reader);
+break;
 
 default: {
 
@@ -965,6 +939,7 @@ yapper.Server_DoAlertSingle("SERVER: Invalid chat message.",false);
 return;
 }
 if (  SHOULD_LOG_CHAT) Plugin.log.LogInfo($"SERVER: \"{yapper}\" CHAT MESSAGE: {message}");
+if (DedicatedServer.Active) DedicatedConsole.Chat(yapper.playerName, message);
 
 try {
 OnPlayerChatMessage?.Invoke(yapper, message);
@@ -985,17 +960,17 @@ yappertag = Lang.MarkMsgAsLocaleKey("plr_chattag_dead");
 
 // if spy is enabled, always route unfiltered message to myself
 if (forceseelocally) {
-LogMessage(TagName(yapper.playerName,yappertag), message);
+LogPlayerMessage(new ChatMsgContainer(yapper, yappertag, message));
 }
 
 // make speech impairment effect on the message
 if (yapper.IsAlive() && Multiplayer.rules.SpeechImpairedChat) {
-message = yapper.body.talker.DistortString(message);
+message = DistortPlayerSpeech(yapper.body, message);
 }
 
 // still visualise the message for myself
 if (forceseelocally) {
-yapper.body?.talker?.ForceNoSpeechImpairment(message, true);
+yapper.body?.talker?.ForceNoSpeechImpairment(ChatItemLinks.Render(message, out _), true);
 }
 
 var targetlisteners = ScavPlayer.AllPlayers.ToList();
@@ -1037,7 +1012,9 @@ continue;
 
 // distort the message even more
 if (plr.IsAlive()) {
-plr.netBody.HearinglossDistortMessage(yapper.netBody, ref individualmessage, ref individualtag);
+string masked = ChatItemLinks.Mask(individualmessage, out var links);
+plr.netBody.HearinglossDistortMessage(yapper.netBody, ref masked, ref individualtag);
+individualmessage = ChatItemLinks.Restore(individualmessage, masked, links);
 }
 
 if (String.IsNullOrWhiteSpace(individualmessage)) {
@@ -1084,7 +1061,7 @@ return true;
 
 public static void SendChatMessage(in string message, bool force_server_if_server = false) {
 
-InputVerifyChatMessage(message);
+if (!InputVerifyChatMessage(message)) return;
 
 if (
 Net.IsDedicatedServer || (force_server_if_server && Net.IsServer)
@@ -1096,6 +1073,7 @@ Client_SendChatMessage(message);
 }
 
 public static void Client_SendChatMessage(in string message, bool team = false, bool whisper = false, ushort whisperTargetPlrId = 0) {
+if (!ValidateChatMessage(message)) return;
 var writer = Net.CreateWriter(NetmsgId.SERVER_PlayerChatMessageSend);
 
 writer.Put(team);
@@ -1110,6 +1088,7 @@ Net.Client_Send(DeliveryMethod.ReliableUnordered, writer);
 public static void Server_ChatAnnouncement(in string message) {
 
 if (Net.IsDedicatedServer) {
+if (DedicatedServer.Active) DedicatedConsole.Chat("SERVER", message);
 LogMessage(NAMELABEL_SERVER, message);
 }
 if (SHOULD_LOG_CHAT) log.l($"SERVER: SENDING CHAT ANNOUNCEMENT: {message.Replace("\r","")}");
@@ -1126,6 +1105,7 @@ if (targets == null) {
 targets = ServerMain.AllClientIds;
 }
 if (Net.IsDedicatedServer) {
+if (DedicatedServer.Active) DedicatedConsole.Chat(name, message);
 LogMessage(TagName(name,tag), message);
 }
 if (SHOULD_LOG_CHAT) log.l($"SERVER: SENDING NAMED CHAT ANNOUNCEMENT: NAME:\"{name}\" TAG:\"{tag}\": {message}");

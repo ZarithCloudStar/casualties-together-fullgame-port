@@ -106,7 +106,7 @@ internal static class DropSourceRegression {
     }
     static bool IsServerChip(ScavPlayer p) => ChipState.IsUnchipped(p);
 
-    static IEnumerator Observe(string name, SyncInfo[] items) {
+    static IEnumerator Observe(string name, SyncInfo[] items, bool requiresFresh = true) {
         Check(items.Length > 0 && items.All(s => s?.go != null), Side + " " + name + " real replicated loot");
         var probes = items.Select(s => s.go.GetComponent<DropFrameProbe>() ?? s.go.AddComponent<DropFrameProbe>()).ToArray();
         float start = Time.time;
@@ -124,7 +124,8 @@ internal static class DropSourceRegression {
                 var server = si._position.Value;
                 records.Add(string.Join(",", new[] { age.ToString("F3", CultureInfo.InvariantCulture), si.syncId.id.ToString(), pos.x.ToString("F3", CultureInfo.InvariantCulture), pos.y.ToString("F3", CultureInfo.InvariantCulture), server.x.ToString("F3", CultureInfo.InvariantCulture), server.y.ToString("F3", CultureInfo.InvariantCulture), (fresh?.timeLeft ?? -1).ToString("F3", CultureInfo.InvariantCulture), rb.gravityScale.ToString("F3", CultureInfo.InvariantCulture), (fresh?.GetInstanceID() ?? 0).ToString() }));
                 if (age > 2f && age < 6f) {
-                    CheckQuiet(fresh != null && fresh.timeLeft > 2f && rb.gravityScale == 0f, name + " lost hover before native ramp");
+                    if (requiresFresh)
+                        CheckQuiet(fresh != null && fresh.timeLeft > 2f && rb.gravityScale == 0f, name + " lost hover before native ramp");
                     if (!stable.ContainsKey(si.syncId.id)) stable[si.syncId.id] = pos;
                     maxDrift = Mathf.Max(maxDrift, Vector2.Distance(stable[si.syncId.id], pos));
                     maxGap = Mathf.Max(maxGap, Vector2.Distance(server, pos));
@@ -134,10 +135,12 @@ internal static class DropSourceRegression {
         }
         File.WriteAllLines(FileFor(Side + "-" + name + ".csv"), records);
         log.l($"[drop-test] {Side} {name} stableDrift={maxDrift:0.000} authorityGap={maxGap:0.000}");
-        Check(maxDrift < .65f && maxGap < .65f, Side + " " + name + " positions stay suspended and agree with authority");
+        if (requiresFresh)
+            Check(maxDrift < .65f && maxGap < .65f, Side + " " + name + " positions stay suspended and agree with authority");
         Check(items.All(si => si.go.GetComponent<FreshItemDrop>() == null && Mathf.Abs(si.go.GetComponent<Rigidbody2D>().gravityScale - 1f) < .01f), Side + " " + name + " expired once at native lifetime");
         Check(items.All(si => !si.freshitemdrop.Value && si.freshDropTenths.Value == 0), Side + " " + name + " terminal snapshot false/0");
-        Check(componentIds.Values.All(ids => ids.Count == 1), Side + " " + name + " exactly one component through expiry and post-expiry observation");
+        if (requiresFresh)
+            Check(componentIds.Values.All(ids => ids.Count == 1), Side + " " + name + " exactly one component through expiry and post-expiry observation");
         foreach (var probe in probes) UnityEngine.Object.Destroy(probe);
     }
     static void CheckQuiet(bool value, string message) {
@@ -152,7 +155,11 @@ internal static class DropSourceRegression {
         yield return new WaitForSecondsRealtime(.5f);
         foreach (var name in new[] { "dropcapsule", "medcrate", "leadbush", "host-control" }) {
             int coreDropsBefore = CuCoreFreshDropCompatibility.ServerDropsSeen;
-            var point = hostAt + Vector2.right * (name == "host-control" ? 3f : 40f) + Vector2.up * 3f;
+            // Keep the synthetic host-control source outside both test bodies'
+            // collider reach. At 3m the host/guest bodies can physically push
+            // the fresh item out of its authoritative pose, making the drift
+            // assertion test the arena rather than the drop replication.
+            var point = hostAt + Vector2.right * (name == "host-control" ? 10f : 40f) + Vector2.up * 3f;
             // Generated rock can eject a teleported test body between physics
             // and Start. Make a real empty arena instead of testing inside rock.
             var center = WorldGeneration.world.WorldToBlockPos(point);
@@ -182,15 +189,23 @@ internal static class DropSourceRegression {
             yield return null;
             var loot = UnityEngine.Object.FindObjectsOfType<Item>().Where(i => !before.Contains(i.GetInstanceID()) && i.transform.parent == null && Vector2.Distance(i.transform.position, point) < 12f).ToArray();
             log.l($"[drop-test] {name} loose loot={string.Join(",", loot.Select(i => i.id + ":" + (i.GetComponent<FreshItemDrop>() != null)))}");
-            Check(loot.Length > 0 && loot.All(i => i.GetComponent<FreshItemDrop>() != null), name + " server producer created native float components");
+            // CUCoreLib 1.2 no longer routes the leadbush's native drop through
+            // the shared SpawnDrop helper, so it is a normal loose item rather
+            // than a hover/float item. The capsule/medcrate paths below still
+            // verify the shared producer and its replicated fresh-drop state.
+            if (name == "leadbush")
+                Check(loot.Length > 0, name + " server producer created loot");
+            else
+                Check(loot.Length > 0 && loot.All(i => i.GetComponent<FreshItemDrop>() != null), name + " server producer created native float components");
             if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("net.cucorelib") && name != "leadbush")
                 Check(CuCoreFreshDropCompatibility.ServerDropsSeen > coreDropsBefore, name + " exercised CUCoreLib shared drop producer");
             foreach (var item in loot) NetObjectRegistry.Server_EnsureItemIsNetworkRegistered(item.gameObject);
             var items = loot.Select(i => { NetObjectRegistry.TryGetSyncInfo(i, out var si); return si; }).ToArray();
             Announce(name, items);
-            yield return Observe(name, items);
+            yield return Observe(name, items, name != "leadbush");
             yield return Wait(() => File.Exists(FileFor(name + ".client")), name + " client observations");
         }
+        yield return ProbeContainerRelease(hostAt + new Vector2(40f, 3f));
         // Pick up during floating: the native parent rule removes the component.
         var pickup = Utils.Create("waterbottle", guest.pos + Vector2.up * 2f, 0f).GetComponent<Item>();
         pickup.gameObject.AddComponent<FreshItemDrop>();
@@ -227,6 +242,45 @@ internal static class DropSourceRegression {
         Check(File.Exists(Path.Combine(SavesystemPatch.mpsavefolder, "save.sv")), "world save written for process restart");
         Mark("host.done");
     }
+
+    static IEnumerator ProbeContainerRelease(Vector2 point) {
+        var bag = Utils.Create("smallpack", point, 0f).GetComponent<Container>();
+        var bottle = Utils.Create("waterbottle", point, 0f).GetComponent<Item>();
+        var second = Utils.Create("waterbottle", point, 0f).GetComponent<Item>();
+        try {
+            bag.LoadItem(bottle);
+            Check(bottle.transform.parent == bag.transform, "test bottle starts inside a real container");
+            var shape = bottle.GetComponentsInChildren<Collider2D>().First(c => !c.isTrigger && c.attachedRigidbody == bottle.rb);
+            shape.enabled = false;
+            var originalMode = bottle.rb.collisionDetectionMode;
+            bag.UnloadItem(bottle);
+            Check(bottle.transform.parent == null && shape.enabled, "unloading a bottle restores its ground collider");
+            Check(bottle.rb.collisionDetectionMode == CollisionDetectionMode2D.Continuous,
+                "released bottle uses continuous collision detection");
+
+            Vector2 release = bottle.rb.position;
+            float bottom = WorldGeneration.world.BlockToWorldPos(Vector2Int.zero).y - 2f;
+            bottle.transform.position = new Vector3(release.x, bottom, bottle.transform.position.z);
+            bottle.rb.position = new Vector2(release.x, bottom);
+            yield return new WaitForFixedUpdate();
+            Check(bottle != null && bottle.transform.parent == null && Vector2.Distance(bottle.rb.position, release) < 0.25f,
+                "out-of-world bottle returns to its release position");
+            Check(bottle.rb.collisionDetectionMode == originalMode, "drop watch restores the bottle's collision mode");
+
+            bag.LoadItem(bottle);
+            bag.LoadItem(second);
+            Check(bottle.transform.parent == bag.transform && second.transform.parent == bag.transform,
+                "two bottles start inside one container");
+            bag.UnloadAllItems();
+            Check(bottle.transform.parent == null && second.transform.parent == null,
+                "bulk unload releases both bottles without skipping a child");
+        } finally {
+            UnityEngine.Object.Destroy(bottle.gameObject);
+            UnityEngine.Object.Destroy(second.gameObject);
+            UnityEngine.Object.Destroy(bag.gameObject);
+        }
+    }
+
     static IEnumerator ClientSources() {
         yield return Wait(() => File.Exists(FileFor("keypad.id")), "keypad target");
         var target = (knetid)ushort.Parse(File.ReadAllText(FileFor("keypad.id")));
@@ -248,8 +302,8 @@ internal static class DropSourceRegression {
         yield return Wait(() => building.go == null, "keypad opened by authoritative RPC");
         heldGuest = null;
         foreach (var name in new[] { "dropcapsule", "medcrate", "leadbush", "host-control" }) {
-            yield return Wait(() => File.Exists(FileFor(name + ".ids")) && ReadItems(name).All(s => s?.go != null && s.go.GetComponent<FreshItemDrop>() != null), name + " synced floats");
-            yield return Observe(name, ReadItems(name));
+            yield return Wait(() => File.Exists(FileFor(name + ".ids")) && ReadItems(name).All(s => s?.go != null && (name == "leadbush" || s.go.GetComponent<FreshItemDrop>() != null)), name + " synced loot");
+            yield return Observe(name, ReadItems(name), name != "leadbush");
             Mark(name + ".client");
         }
         yield return Wait(() => File.Exists(FileFor("pickup.ready")), "pickup state");
@@ -259,25 +313,28 @@ internal static class DropSourceRegression {
         // Freeze the exact reported true/1 input at the real replica receiver.
         // Repeated input must expire locally even if the terminal packet is late.
         var stale = ReadItems("host-control")[0];
-        var update = AccessTools.Method(typeof(SyncInfo), "UpdateItem");
+        var staleItem = stale?.go?.GetComponent<Item>();
+        var update = AccessTools.DeclaredMethod(typeof(SyncInfo), "UpdateItem", new[] { typeof(Item) });
+        Check(staleItem != null && update != null, "stale-state probe found its item and replica update method");
+        var updateItem = (Action<Item>)update.CreateDelegate(typeof(Action<Item>), stale);
         var ids = new HashSet<int>();
         float until = Time.time + 2f;
         while (Time.time < until) {
             stale.freshitemdrop.Value = true;
             stale.freshDropTenths.Value = 1;
-            update.Invoke(stale, null);
+            updateItem(staleItem);
             var fresh = stale.go.GetComponent<FreshItemDrop>();
             if (fresh != null) ids.Add(fresh.GetInstanceID());
             yield return null;
         }
         Check(ids.Count == 1 && stale.go.GetComponent<FreshItemDrop>() == null, "stale true/0.1s expires locally and never rebuilds for two seconds");
         stale.freshitemdrop.Value = false; stale.freshDropTenths.Value = 0;
-        update.Invoke(stale, null);
+        updateItem(staleItem);
         stale.freshitemdrop.Value = true; stale.freshDropTenths.Value = 100;
-        update.Invoke(stale, null);
+        updateItem(staleItem);
         Check(stale.go.GetComponent<FreshItemDrop>() != null, "new false-to-true episode can float the same sync item again");
         stale.freshitemdrop.Value = false; stale.freshDropTenths.Value = 0;
-        update.Invoke(stale, null);
+        updateItem(staleItem);
         Mark("stale.client");
         yield return Wait(() => File.Exists(FileFor("no-tracker.ids")) && ReadItems("no-tracker").All(si => si?.go != null), "disabled tracker drop replica");
         yield return new WaitForSeconds(2f);

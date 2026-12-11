@@ -26,7 +26,7 @@ static class Body_HandleBody_MpSleepSpeed {
                 mult *= Mathf.Clamp(1f + offset, 0.01f, 3f);
             }
 
-            if (!Multiplayer.rules.DisableSleep && __instance.sleeping && !__instance.conscious && !ServerMain.CheckIfEveryoneIsSleeping()) {
+            if (TrustPermissions.SleepAllowed(__instance) && __instance.sleeping && !__instance.conscious && !ServerMain.CheckIfEveryoneIsSleeping()) {
                 float ramp = 0f;
                 if (nb.soloSleepBonusStart >= 0f) {
                     ramp = Mathf.Clamp01((Time.realtimeSinceStartup - nb.soloSleepBonusStart) / ServerMain.SoloSleepBonusRampSeconds);

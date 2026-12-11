@@ -15,11 +15,22 @@ internal static class FixRejoinBaseline
 	static readonly List<byte> Pending = new List<byte>();
 	static readonly Dictionary<byte, float> Since = new Dictionary<byte, float>();
 	static readonly List<byte> GearWatch = new List<byte>();
-	static readonly List<byte> Sent = new List<byte>();
+	static readonly List<ScavPlayer> Sent = new List<ScavPlayer>();
 	static float _nextPass;
 	static float _nextWatch;
 	const float BaselineWait = 4f;
 	const float WatchLimit = 30f;
+
+	internal static void Forget(knetid id)
+	{
+		if (id.id == 0 || id.id > byte.MaxValue)
+			return;
+		byte key = (byte)id.id;
+		Pending.Remove(key);
+		GearWatch.Remove(key);
+		Since.Remove(key);
+		Sent.RemoveAll(player => player.playerId.Equals(id));
+	}
 
 	// true only for the packet that flips finished_worldgen from false to true. a repeat does not queue another snapshot.
 	internal static void Mark(knetid clientId, out bool __state)
@@ -64,10 +75,16 @@ internal static class FixRejoinBaseline
 	// player ids fit in a byte. 0 is not a player.
 	static void Queue(ScavPlayer plr)
 	{
+		if (plr == null)
+			return;
 		ushort id = plr.playerId;
 		if (id == 0 || id > 255)
 			return;
 		byte key = (byte)id;
+		// WaitForBody can resume after the original LES player has been removed.
+		var session = plr.BasePlayer?.serverNetPlayer;
+		if (session == null || !ReferenceEquals(Net.ServerEntityManager?.GetPlayer(key), session))
+			return;
 		if (!Pending.Contains(key))
 		{
 			Pending.Add(key);
@@ -104,8 +121,10 @@ internal static class FixRejoinBaseline
 					bool waited = now - since >= BaselineWait;
 					if (!settled && !waited)
 						continue;
-					SendBaseline(manager, key);
-					Sent.Add(key);
+					if (!ScavPlayer.TryGetPlayerFromClientId(key, out var plr) || plr == null ||
+						!SendBaseline(manager, key, plr))
+						continue;
+					Sent.Add(plr);
 					if (!settled && !GearWatch.Contains(key))
 					{
 						GearWatch.Add(key);
@@ -115,12 +134,15 @@ internal static class FixRejoinBaseline
 			}
 			for (int i = 0; i < Sent.Count; i++)
 			{
-				Pending.Remove(Sent[i]);
+				ScavPlayer plr = Sent[i];
+				byte key = (byte)plr.playerId.id;
+				Pending.Remove(key);
 				// he can drop things after this. do not pull those back into the bag.
-				PlayerCheckpoint.ForgetGear(Sent[i]);
-				if (!GearWatch.Contains(Sent[i]))
-					Since.Remove(Sent[i]);
+				PlayerCheckpoint.ForgetGear(plr);
+				if (!GearWatch.Contains(key))
+					Since.Remove(key);
 			}
+			Sent.Clear();
 		}
 		if (GearWatch.Count == 0 || now < _nextWatch)
 			return;
@@ -143,12 +165,13 @@ internal static class FixRejoinBaseline
 	}
 
 	// RequestFullBaseline is what the server treats as "send everything".
-	static void SendBaseline(ServerEntityManager manager, byte key)
+	static bool SendBaseline(ServerEntityManager manager, byte key, ScavPlayer plr)
 	{
 		NetPlayer player = manager.GetPlayer(key);
-		if (player == null)
-			return;
+		if (player == null || !ReferenceEquals(plr.BasePlayer?.serverNetPlayer, player))
+			return false;
 		manager.RequestFullBaseline(player);
 		OptimizerMain.Log?.LogInfo("[KrokV5Opt] rejoin baseline player=" + player.Id);
+		return true;
 	}
 }

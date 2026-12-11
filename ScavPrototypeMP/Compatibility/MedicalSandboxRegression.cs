@@ -33,8 +33,11 @@ internal static class MedicalSandboxRegression {
     internal static void Tick() {
         if (!Enabled || !Net.IsRunning) return;
         SteamManager.disableAchievements = true;
-        if (Net.IsClient && CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
-        if (Net.IsServer && !starting && PreRunScript.instance != null && !CharacterReadyGate.Blocked && ScavPlayer.ClientIdToPlayerDict.Count >= 2) {
+        if (CharacterLobby.ShouldShowPanel) CharacterLobby.ConfirmPanel();
+        if (Net.IsClient && !Util.IsInWorld() && CharacterLobby.LocalPlayerChosen && !CharacterLobby.LocalPlayerReady)
+            CharacterLobby.ToggleReady();
+        if (Net.IsServer && !starting && PreRunScript.instance != null && !CharacterReadyGate.Blocked &&
+            CharacterLobby.HostChosen && CharacterLobby.MissingReadyCount == 0 && ScavPlayer.ClientIdToPlayerDict.Count >= 2) {
             starting = true; SandboxMode.Start();
         }
         if (running || !Util.IsWorldGenerated() || ScavPlayer.LocalPlayer?.body == null) return;

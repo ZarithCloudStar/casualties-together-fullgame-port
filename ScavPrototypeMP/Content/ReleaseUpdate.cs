@@ -8,7 +8,7 @@ namespace Together;
 // Pure release/manifest rules, shared by the in-game checker and offline tests.
 // Publication identity is separate from Plugin.MOD_VERSION (the network version).
 internal static class ReleaseUpdate {
-    internal const string Repository = "ZarithCloudStar/casualties-together-fullgame-port";
+    internal const string Repository = "ZarithCloudStar/casualties-unknown-coop";
     internal const string ReleasePage = "https://github.com/" + Repository + "/releases/latest";
     internal const string DefaultSource = "https://api.github.com/repos/" + Repository + "/releases/latest";
     internal const string DownloadPage = "https://pan.baidu.com/s/1OAnsVoL1jW4rkk2Gxcg0uw?pwd=wzsw";
@@ -22,7 +22,19 @@ internal static class ReleaseUpdate {
         internal string assetUrl = "", assetName = "", assetDigest = "";
         internal long assetSize;
     }
-    static readonly Regex VersionPattern = new(@"^[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-cu-port)?(?:-bugfix(\d+))?(?:-(alpha|beta|rc|preview|dev|test)(?:[.-]?(\d+))?)?(?:\+[0-9A-Za-z.-]+)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // Channel suffix is cosmetic for ordering: "-cu-port" (legacy) and "-coop"
+    // (current product name) both parse and compare equal to the bare version.
+    static readonly Regex VersionPattern = new(@"^[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-(?:cu-port|coop))?(?:-bugfix(\d+))?(?:-(alpha|beta|rc|preview|dev|test)(?:[.-]?(\d+))?)?(?:\+[0-9A-Za-z.-]+)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // Package identity changed with the product rename; keep accepting the old
+    // prefix so a coop build can still auto-update from legacy-named assets.
+    static readonly string[] ModZipPrefixes = { "CasualtiesUnknownCoop-", "CasualtiesTogether-Fullgame-" };
+    static bool IsModZip(string name) {
+        if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return false;
+        foreach (string prefix in ModZipPrefixes)
+            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 
     internal static bool IsWebUrl(string value, bool allowLoopback = false) =>
         Uri.TryCreate(value, UriKind.Absolute, out var uri) && string.IsNullOrEmpty(uri.UserInfo) &&
@@ -72,8 +84,7 @@ internal static class ReleaseUpdate {
             foreach (var asset in releaseAssets) {
                 string name = ((string)asset["name"] ?? "").Trim();
                 string candidate = ((string)asset["browser_download_url"] ?? "").Trim();
-                if (!name.StartsWith("CasualtiesTogether-Fullgame-", StringComparison.OrdinalIgnoreCase)
-                    || !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || !IsWebUrl(candidate)) continue;
+                if (!IsModZip(name) || !IsWebUrl(candidate)) continue;
                 info.assetUrl = candidate;
                 info.assetName = name;
                 long.TryParse(Convert.ToString(asset["size"], CultureInfo.InvariantCulture), out info.assetSize);

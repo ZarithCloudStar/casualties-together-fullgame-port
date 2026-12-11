@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Security.Cryptography;
 
 namespace Together.AutoUpdate;
@@ -19,6 +20,10 @@ public static class TogetherAutoUpdaterPatcher {
     public static IEnumerable<string> TargetDLLs { get; } = new[] { "Assembly-CSharp.dll" };
 
     public static void Patch(AssemblyDefinition assembly) {
+        // A second process in the same install must not apply a shared stage
+        // while the interactive instance has the old plugin files loaded.
+        var args = Environment.GetCommandLineArgs();
+        if (args.Contains("--mp-dedicated") || args.Contains("--mp-startserver") || args.Contains("--mp-setserver")) return;
         try { Apply(); }
         catch (Exception ex) { WriteLog("FATAL " + ex); }
         try { ApplyPendingModSync(); }
@@ -75,11 +80,19 @@ public static class TogetherAutoUpdaterPatcher {
         }
 
         WriteLog("Applying staged update from " + StageRoot);
+        const string plugin = "BepInEx/plugins/Together/";
+        var skips = new List<string> { PatcherSelf, Path.Combine(GameRoot, plugin + "Dedicated/settings.json") };
+        var obsolete = new List<string> { plugin + "Steamworks.NET.dll" };
+        if (File.Exists(Path.Combine(GameRoot, "CasualtiesUnknown_Data", "Managed", "com.rlabrecque.steamworks.net.dll"))) {
+            obsolete.Add(plugin + "com.rlabrecque.steamworks.net.dll");
+            obsolete.Add(plugin + "steam_api64.dll");
+            skips.AddRange(obsolete.Select(path => Path.Combine(GameRoot, path)));
+        }
         var result = StagedPackageApplier.Apply(
             StageRoot,
             GameRoot,
-            new[] { PatcherSelf },
-            new[] { "BepInEx/plugins/Together/Steamworks.NET.dll" },
+            skips,
+            obsolete,
             WriteLog);
         if (!result.Success) {
             WriteLog("Update NOT applied: " + (result.Error ?? "unknown error") + "; stage kept for retry.");

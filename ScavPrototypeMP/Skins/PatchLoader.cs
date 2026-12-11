@@ -18,6 +18,15 @@ internal static class PatchLoader {
         Patch(harmony, typeof(WoundView), "UpdateView", Type.EmptyTypes, typeof(WoundViewUpdatePatch), null, "Postfix");
         Patch(harmony, typeof(PlayerCamera), "Awake", Type.EmptyTypes, typeof(PlayerCameraAwakePatch), null, "Postfix");
         PatchSetter(harmony, typeof(SpriteRenderer), "sprite", typeof(SkinSpritePatch), "Prefix");
+        Patch(harmony, typeof(Body), "SwitchDir", Type.EmptyTypes, typeof(SkinRigPatch), null, "FacingPostfix");
+        Patch(harmony, typeof(Limb), "Dismember", Type.EmptyTypes, typeof(SkinRigPatch), null, "LimbPostfix");
+        Patch(harmony, typeof(Limb), "Reattach", Type.EmptyTypes, typeof(SkinRigPatch), null, "LimbPostfix");
+        Patch(harmony, typeof(Limb), "AttachProsthetic", new[] { typeof(Limb.ProstheticInfo), typeof(bool) },
+            typeof(SkinRigPatch), null, "LimbPostfix");
+        Patch(harmony, typeof(Body), "WearWearable", new[] { typeof(Item) }, typeof(SkinWearablePatch), null, "ItemPostfix");
+        Patch(harmony, typeof(Body), "DropWearable", new[] { typeof(Item) }, typeof(SkinWearablePatch), null, "ItemPostfix");
+        Patch(harmony, typeof(Wearable), "CreateSprites", new[] { typeof(Body), typeof(WearableSpriteSwap) },
+            typeof(SkinWearablePatch), null, "CreatePostfix");
 
         Type adaptive = typeof(Limb).Assembly.GetType("AdaptiveButton", false);
         if (adaptive != null) {

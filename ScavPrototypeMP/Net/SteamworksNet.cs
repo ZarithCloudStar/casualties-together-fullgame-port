@@ -231,6 +231,12 @@ public class KSteam : MonoBehaviour {
     }
 
     void BindToEventsToCallSteamStuff() {
+        if (DedicatedServer.Active) {
+            WorldMP.OnWorldgenFinish += () => {
+                if (Net.IsRunningSteam && Net.IsServer) Server_UpdateLobbyData();
+            };
+            return;
+        }
         Multiplayer.OnSceneChangeOrWorldStartGenerate += () => {
 
             // https://partner.steamgames.com/doc/api/ISteamTimeline 
@@ -316,7 +322,7 @@ public class KSteam : MonoBehaviour {
 
 
     private void __CheckCommandLineForSteamArgs() {
-        if (!Loaded) return;
+        if (!Loaded || DedicatedServer.Active) return;
 
         var args = System.Environment.GetCommandLineArgs();
 
@@ -468,6 +474,7 @@ public class KSteam : MonoBehaviour {
     }
     protected void OnDestroy() {
         if (Loaded) {
+            if (Net.Transport is TransportSteamworks transport) transport.StopManagedReceive();
             SteamAPI.Shutdown();
             Loaded = false;
         }
@@ -692,7 +699,7 @@ public class KSteam : MonoBehaviour {
             bucket = tsteam.hostLobbyBucket;
         }
 
-        SteamMatchmaking.SetLobbyMemberLimit(LobbyId, Multiplayer.rules.PLAYER_COUNT_LIMIT);
+        SteamMatchmaking.SetLobbyMemberLimit(LobbyId, Multiplayer.rules.PLAYER_COUNT_LIMIT + (DedicatedServer.Active ? 1 : 0));
         SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_LOBBYNAME, Net.MyServerInfo.name);
         SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_DESCRIPTION, Net.MyServerInfo.description);
         SteamMatchmaking.SetLobbyData(LobbyId, LOBBYDATAKEY_VERSION, Multiplayer.FULL_VERSION_TAG); // its set at the start anyway but idk do it again here
@@ -1274,7 +1281,11 @@ public class KSteam : MonoBehaviour {
                 if (isLocalUser) {
                     // local user joined lobby
                 } else {
-                    if (tsteam.i_am_owner_of_this_lobby && BanList.IsBanned(pCallback.m_ulSteamIDUserChanged)) {
+                    if (tsteam.i_am_owner_of_this_lobby &&
+                        GlobalBanList.TryGetRejection(pCallback.m_ulSteamIDUserChanged, out var globalReason)) {
+                        tsteam.KickMember((CSteamID)changedUser, globalReason);
+                        tsteam.RemoveSteamUser(pCallback.m_ulSteamIDUserChanged);
+                    } else if (tsteam.i_am_owner_of_this_lobby && BanList.IsBanned(pCallback.m_ulSteamIDUserChanged)) {
                         tsteam.KickMember((CSteamID)pCallback.m_ulSteamIDUserChanged, "Banned!");
                         tsteam.RemoveSteamUser(pCallback.m_ulSteamIDUserChanged);
                     } else {
@@ -1960,7 +1971,17 @@ public class TransportSteamworks : NetTransportBase {
         }
     }
 
-    bool CloseSteamConnection(HSteamNetConnection connection, string reason) => is_steamserver
+    bool CloseSteamConnection(HSteamNetConnection connection, string reason) {
+        var worker = _managedReceive;
+        if (worker == null) return CloseSteamConnectionNative(connection, reason);
+        lock (worker.SocketUse) {
+            foreach (var peer in connectionMapping.Values)
+                if (peer.connection == connection) peer.receiveClosed = true;
+            return CloseSteamConnectionNative(connection, reason);
+        }
+    }
+
+    bool CloseSteamConnectionNative(HSteamNetConnection connection, string reason) => is_steamserver
         ? SteamGameServerNetworkingSockets.CloseConnection(connection, 0, reason, false)
         : SteamNetworkingSockets.CloseConnection(connection, 0, reason, false);
 
@@ -1989,6 +2010,8 @@ public class TransportSteamworks : NetTransportBase {
                     return;
                 }
                 string reject = !currentTransport ? "inactive transport" : !Net.IsServer ? "not a server" : null;
+                if (reject == null && DedicatedServer.Active && remote == KSteam.GetLocalUserSteamID().m_SteamID)
+                    reject = "The dedicated account uses the paired owner pipe";
                 if (reject == null && connectionMapping.TryGetValue(remote, out var old)) {
                     if (old.connection == pCallback.m_hConn) {
                         LogConnecting(pCallback, false, "already-accepted", "OK");
@@ -2077,6 +2100,10 @@ public class TransportSteamworks : NetTransportBase {
             id = steamId;
         }
 
+        internal readonly Queue<(byte[] data, int flags, double deadline)> reliableSends = new();
+        internal int reliableBytes;
+        internal string reliableFailure;
+        internal bool receiveClosed;
         internal SteamNetConnectionRealTimeStatus_t connectionStatus = new();
         internal CSteamID id;
         internal HSteamNetConnection connection;
@@ -2097,13 +2124,16 @@ public class TransportSteamworks : NetTransportBase {
     // k_EResultIgnored and used to strand the first join attempt.
     bool _pendingClientIntro;
     bool _clientIntroSent;
-    double _nextClientIntroAttempt;
+    double _clientIntroDeadline;
     internal readonly Dictionary<ulong, SteamConnectionData> connectionMapping = new Dictionary<ulong, SteamConnectionData>();
-    // One buffer for the life of the transport. A client used to allocate 65535 slots every frame.
     const int ClientPollCap = 256;
     const int HostPollCap = 255;
-    IntPtr[] _pollPtrs;
+    readonly IntPtr[][] _pollPtrs = new IntPtr[ClientPollCap + 1][];
     readonly List<SteamConnectionData> _pollConnections = new List<SteamConnectionData>(4);
+    ManagedSteamReceive _managedReceive;
+    bool _managedReceiveDisabled;
+    int _receiveGeneration;
+    internal bool ManagedReceiveActive => _managedReceive != null;
 
     // Match upstream: one listener on virtual port 0 for the lifetime of the lobby.
     // Peer departures close only that peer; closing a listener would drop all its peers.
@@ -2216,62 +2246,39 @@ public class TransportSteamworks : NetTransportBase {
     /// the intro packet and start the client entity system. Sending before that returns
     /// k_EResultIgnored and the handshake never happens.</summary>
     internal void SendClientIntroWhenConnected() {
-        if (_clientIntroSent) return;
+        if (_clientIntroSent || _pendingClientIntro) return;
         _pendingClientIntro = true;
+        _clientIntroDeadline = Time.realtimeSinceStartupAsDouble + 30;
         TryFlushPendingClientIntro();
     }
 
     internal void CancelPendingClientIntro() {
         _pendingClientIntro = false;
         _clientIntroSent = false;
-        _nextClientIntroAttempt = 0;
     }
 
     void TryFlushPendingClientIntro() {
-        if (!_pendingClientIntro) return;
-        if (Time.realtimeSinceStartupAsDouble < _nextClientIntroAttempt) return;
-        if (serverUser == null || serverUser.connection == HSteamNetConnection.Invalid) return;
-
-        SteamNetConnectionInfo_t info;
-        bool gotInfo;
-        if (is_steamserver)
-            gotInfo = SteamGameServerNetworkingSockets.GetConnectionInfo(serverUser.connection, out info);
-        else
-            gotInfo = SteamNetworkingSockets.GetConnectionInfo(serverUser.connection, out info);
-        if (!gotInfo || info.m_eState != ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connected) return;
-
-#if FULLGAME
-        if (Util.GameIsFull()) {
-            var intro = Multiplayer.GetClientConnectIntroductionPacket();
-            var data = new ReadOnlySpan<byte>(intro.Data, 0, intro.Length);
-            var result = SendThroughSteamSocketWithResult(serverUser.connection, data, Steamworks.Constants.k_nSteamNetworkingSend_Reliable);
-            if (result != EResult.k_EResultOK) {
-                _nextClientIntroAttempt = Time.realtimeSinceStartupAsDouble + 0.25;
-                return;
-            }
-            _clientIntroSent = true;
+        if (!_pendingClientIntro || serverUser == null || serverUser.reliableFailure != null) return;
+        if (Time.realtimeSinceStartupAsDouble >= _clientIntroDeadline) {
+            MarkReliableFailure(serverUser, "Steam connection timed out before the introduction.");
             _pendingClientIntro = false;
-            SessionLog.Event("STEAM INTRO SENT", $"handle={serverUser.connection} bytes={intro.Length}");
-            Net.OnTransportConnected(); // may send SetCharacter, now safely after intro
             return;
         }
-#endif
 
+        bool gotInfo = is_steamserver
+            ? SteamGameServerNetworkingSockets.GetConnectionInfo(serverUser.connection, out var info)
+            : SteamNetworkingSockets.GetConnectionInfo(serverUser.connection, out info);
+        if (!gotInfo || info.m_eState != ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connected) return;
+
+        var intro = Multiplayer.GetClientConnectIntroductionPacket();
+        var data = new ReadOnlySpan<byte>(intro.Data, 0, intro.Length);
         _pendingClientIntro = false;
-        KSteam.steamtestlog($"[steam-conn] sending client intro conn={serverUser.connection}");
+        if (SubmitSend(serverUser, data, Steamworks.Constants.k_nSteamNetworkingSend_Reliable) != EResult.k_EResultOK)
+            return;
 
-#if FULLGAME
-        if (!Util.GameIsFull())
-#endif
-        Net.OnTransportConnected();
-
-        var hellopacket = Multiplayer.GetClientConnectIntroductionPacket();
-        SendThroughSteamSocket(serverUser.connection, new ArraySegment<byte>(hellopacket.Data), Steamworks.Constants.k_nSteamNetworkingSend_Reliable);
-#if FULLGAME
-        // The first Steam packet is the intro. OnTransportConnected
-        // immediately sends the remembered SetCharacter afterwards.
-        if (Util.GameIsFull()) Net.OnTransportConnected();
-#endif
+        _clientIntroSent = true;
+        SessionLog.Event("STEAM INTRO SUBMITTED", $"handle={serverUser.connection} bytes={intro.Length}");
+        Net.OnTransportConnected(); // any subsequent reliable sends follow the intro in the same FIFO
     }
 
 
@@ -2289,7 +2296,8 @@ public class TransportSteamworks : NetTransportBase {
         }
 
         KSteam.CURRENT_LOBBY.locked = false;
-        SteamAPICall_t handle = SteamMatchmaking.CreateLobby(lobbyType, Multiplayer.PLAYER_COUNT_LIMIT);
+        int lobbySeats = Multiplayer.PLAYER_COUNT_LIMIT + (DedicatedServer.Active ? 1 : 0);
+        SteamAPICall_t handle = SteamMatchmaking.CreateLobby(lobbyType, lobbySeats);
         if (handle == SteamAPICall_t.Invalid) return false;
         LobbyCreatePending = true;
         KSteam.OnLobbyCreatedCallResult.Set(handle);
@@ -2323,7 +2331,7 @@ public class TransportSteamworks : NetTransportBase {
         try {
 
             UIMainMenu._STEAM_CHOSEN_LOBBYTYPE = KSteam.LobbyTypeToNum(lobbyType);
-            Net.TransportCreated(type);
+            Net.TransportCreated(type, !DedicatedServer.Active);
             var t = new TransportSteamworks();
             Net.Transport = t;
 
@@ -2396,12 +2404,13 @@ public class TransportSteamworks : NetTransportBase {
         if (!KSteam.Loaded && KSteam.CURRENT_LOBBY.lobby_steamID != CSteamID.Nil) return;
 
         // callbacks are run by the singleton
-#if FULLGAME
-        if (Util.GameIsFull() && Net.IsClient) TryFlushPendingClientIntro();
-#endif
+        if (Net.IsClient) TryFlushPendingClientIntro();
+        DrainReliableSends();
+        if (!ReferenceEquals(Net.Transport, this)) return;
 
         UpdateTheIDDicts();
-        _Update_PollMessages();
+        if (!UpdateManagedReceive()) _Update_PollMessages();
+        if (!ReferenceEquals(Net.Transport, this)) return;
 
         one_second_timer += Time.unscaledDeltaTime;
         if (one_second_timer > 1) {
@@ -2538,7 +2547,7 @@ public class TransportSteamworks : NetTransportBase {
         foreach (var item in ScavPlayer.ClientIdToPlayerDict) {
             SteamIDToNetPlayerDict[item.Value.SteamId] = item.Value;
             SteamIDToClientIDDict[item.Value.SteamId] = item.Value.playerId;
-            item.Value.IsHost = item.Value.SteamId == KSteam.CURRENT_LOBBY.ownerID.m_SteamID;
+            item.Value.IsHost = !DedicatedServer.Active && item.Value.SteamId == KSteam.CURRENT_LOBBY.ownerID.m_SteamID;
         }
 #if FULLGAME
         if (Util.GameIsFull()) {
@@ -2546,43 +2555,124 @@ public class TransportSteamworks : NetTransportBase {
         }
 #endif
     }
+
+    bool UpdateManagedReceive() {
+        if (!ManagedSteamReceive.Requested || _managedReceiveDisabled) return false;
+        if (connectionMapping.Count == 0) {
+            if (_managedReceive != null) StopManagedReceive();
+            return false;
+        }
+        if (_managedReceive == null) {
+            try { _managedReceive = new ManagedSteamReceive(is_steamserver); }
+            catch (Exception ex) {
+                _managedReceiveDisabled = true;
+                Plugin.Logger.LogWarning($"Could not start managed Steam receive. Using main-thread receive. {ex}");
+                return false;
+            }
+        }
+
+        var batch = _managedReceive.TakeCompleted();
+        if (batch != null) {
+            DispatchManagedBatch(batch);
+            if (_managedReceive == null) return true;
+            if (batch.Failure != null) {
+                FallBackToMainThreadReceive();
+                return true;
+            }
+        }
+        if (_managedReceive.CanSchedule) {
+            bool client = Net.IsClient;
+            _managedReceive.Schedule(new ManagedSteamReceive.Batch(_receiveGeneration, client,
+                client ? ClientPollCap : HostPollCap, connectionMapping.Values.ToArray()));
+        }
+        return true;
+    }
+
+    void DispatchManagedBatch(ManagedSteamReceive.Batch batch) {
+        try {
+            if (batch.Generation != _receiveGeneration) return;
+            foreach (var packet in batch.Packets) {
+                if (!ReferenceEquals(Net.Transport, this) || batch.Generation != _receiveGeneration) break;
+                if (!connectionMapping.TryGetValue(packet.peer.id.m_SteamID, out var current) || current != packet.peer || current.receiveClosed) continue;
+                // Readers and game handlers retain their existing ownership of exact-sized packet arrays.
+                byte[] bytes = new byte[packet.length];
+                Buffer.BlockCopy(packet.buffer, 0, bytes, 0, packet.length);
+                DispatchSteamPacket(current, bytes);
+            }
+            if (batch.LostPacketPeer is { } peer && connectionMapping.TryGetValue(peer.id.m_SteamID, out var mapped) && mapped == peer) {
+                MarkReliableFailure(peer, "Managed Steam receive could not copy a packet.");
+            }
+            if (batch.Failure != null) Plugin.Logger.LogWarning($"Managed Steam receive failed. {batch.Failure}");
+        } finally { batch.Release(); }
+    }
+
+    internal void FallBackToMainThreadReceive() {
+        _managedReceiveDisabled = true;
+        var worker = _managedReceive;
+        _managedReceive = null;
+        var batch = worker?.Stop();
+        if (batch != null) DispatchManagedBatch(batch);
+        Multiplayer.DoMultiplayerStatusMessageLog("Using main-thread Steam receive for this session.");
+    }
+
+    internal void StopManagedReceive() {
+        _receiveGeneration++;
+        _managedReceive?.Dispose();
+        _managedReceive = null;
+    }
+
+    void DispatchSteamPacket(SteamConnectionData connection, byte[] buffer) {
+        try {
+            _K_OnReceiveNetworkingMessage(connection, buffer);
+        } catch (Exception e) {
+            Plugin.Logger.LogError($"{this.GetType().Name}._K_OnReceiveNetworkingMessage: {e}\nconnectionData: {connection}");
+        }
+    }
+
     void _Update_PollMessages() {
         // Receive only what this frame will dispatch. Steam leaves the rest queued.
         int cap = Net.IsClient ? ClientPollCap : HostPollCap;
-        if (_pollPtrs == null || _pollPtrs.Length < cap)
-            _pollPtrs = new IntPtr[cap];
-
         _pollConnections.Clear();
         foreach (var connectionData in connectionMapping.Values)
             _pollConnections.Add(connectionData);
 
         int remaining = cap;
         for (int c = 0; c < _pollConnections.Count; c++) {
+            if (!ReferenceEquals(Net.Transport, this)) break;
             if (Net.IsClient && remaining <= 0)
                 break;
 
             var connectionData = _pollConnections[c];
             int take = Net.IsClient ? remaining : cap;
+            var pointers = _pollPtrs[take] ??= new IntPtr[take];
             // If the connection handle is invalid, -1 is returned. If no data is available, 0 is returned.
             int messageCount = is_steamserver
-                ? SteamGameServerNetworkingSockets.ReceiveMessagesOnConnection(connectionData.connection, _pollPtrs, take)
-                : SteamNetworkingSockets.ReceiveMessagesOnConnection(connectionData.connection, _pollPtrs, take);
+                ? SteamGameServerNetworkingSockets.ReceiveMessagesOnConnection(connectionData.connection, pointers, take)
+                : SteamNetworkingSockets.ReceiveMessagesOnConnection(connectionData.connection, pointers, take);
             if (messageCount <= 0)
                 continue;
             if (messageCount > take)
                 messageCount = take;
 
-            for (int i = 0; i < messageCount; i++) {
-                SteamNetworkingMessage_t data = Marshal.PtrToStructure<SteamNetworkingMessage_t>(_pollPtrs[i]);
-                var buffer = new byte[data.m_cbSize];
-                Marshal.Copy(data.m_pData, buffer, 0, data.m_cbSize);
-                SteamNetworkingMessage_t.Release(_pollPtrs[i]);
-
-                try {
-                    _K_OnReceiveNetworkingMessage(connectionData, buffer);
-                } catch (Exception e) {
-                    Plugin.Logger.LogError($"{this.GetType().Name}._K_OnReceiveNetworkingMessage\n ERROR:\n{e.ToString()}\nCURRENT LOBBY:{(KSteam.CURRENT_LOBBY == null ? "NULL_LOBBY" : KSteam.CURRENT_LOBBY.DebugReadableDump())}\nconnectionData: {connectionData}");
+            int i = 0;
+            try {
+                for (; i < messageCount; i++) {
+                    if (!ReferenceEquals(Net.Transport, this) ||
+                        !connectionMapping.TryGetValue(connectionData.id.m_SteamID, out var current) || current != connectionData)
+                        break;
+                    var data = Marshal.PtrToStructure<SteamNetworkingMessage_t>(pointers[i]);
+                    byte[] buffer = new byte[data.m_cbSize];
+                    Marshal.Copy(data.m_pData, buffer, 0, data.m_cbSize);
+                    SteamNetworkingMessage_t.Release(pointers[i]);
+                    pointers[i] = IntPtr.Zero;
+                    DispatchSteamPacket(connectionData, buffer);
                 }
+            } catch (Exception ex) {
+                MarkReliableFailure(connectionData, "Steam receive could not copy a packet.");
+                Plugin.Logger.LogError(ex);
+            } finally {
+                for (; i < messageCount; i++)
+                    if (pointers[i] != IntPtr.Zero) SteamNetworkingMessage_t.Release(pointers[i]);
             }
 
             if (Net.IsClient)
@@ -2604,9 +2694,12 @@ public class TransportSteamworks : NetTransportBase {
             }
         }
 
-        var validated = Net.ValidateNewClientHandshake(reader, false, privileged_user, out var userInfo, out string reject_reason);
+        var validated = Net.ValidateNewClientHandshake(reader, false, privileged_user, out var userInfo, out string reject_reason, steamID);
         if (validated) {
-            if (KnownPersons.IsSteamUserPrivileged(steamID)) { // privileged users 
+            if (GlobalBanList.TryGetRejection(steamID, out var globalReason)) {
+                validated = false;
+                reject_reason = globalReason;
+            } else if (KnownPersons.IsSteamUserPrivileged(steamID)) { // privileged users
             } else if (BanList.IsBanned(steamID)) {
                 validated = false;
                 reject_reason = "Banned";
@@ -2826,12 +2919,7 @@ public class TransportSteamworks : NetTransportBase {
             serverUser = null;
         }
         if (connectionMapping.TryGetValue(steamID, out var conndata)) {
-            bool res2;
-            if (is_steamserver) {
-                res2 = SteamGameServerNetworkingSockets.CloseConnection(conndata.connection, 0, "disconnected", false);
-            } else {
-                res2 = SteamNetworkingSockets.CloseConnection(conndata.connection, 0, "disconnected", false);
-            }
+            CloseSteamConnection(conndata.connection, "disconnected");
 
 
             connectionMapping.Remove(steamID);
@@ -2849,6 +2937,12 @@ public class TransportSteamworks : NetTransportBase {
             return;
         }
 
+#if FULLGAME
+        if (OwnerConnection?.IsBound(clientid) == true) {
+            OwnerConnection.Reject(msg);
+            return;
+        }
+#endif
         if (SteamIDToClientIDDict.TryGet(clientid, out var steamid)) {
             KickMember((CSteamID)steamid, msg);
         }
@@ -2892,6 +2986,10 @@ public class TransportSteamworks : NetTransportBase {
         }
     }
     internal void Shutdown(bool reset_net) {
+#if FULLGAME
+        OwnerConnection?.Dispose();
+        OwnerConnection = null;
+#endif
 
         CloseP2PSessions();
         CloseListenSocket();
@@ -2917,6 +3015,7 @@ public class TransportSteamworks : NetTransportBase {
         serverUser = null;
     }
     private void CloseP2PSessions() {
+        StopManagedReceive();
         _pendingClientIntro = false;
         CloseConnectionOnServerUser();
 
@@ -3019,7 +3118,7 @@ public class TransportSteamworks : NetTransportBase {
         if (connectionMapping.TryGetValue(steamID,out var mappedconnection)) {
             //Grab a pointer to the user's connection
             
-            SendThroughSteamSocket(mappedconnection.connection, data, sendFlag);
+            SubmitSend(mappedconnection, data, sendFlag);
         } else {
             //No client found so report that
 #if RELEASE && !PLAYTEST
@@ -3031,77 +3130,122 @@ public class TransportSteamworks : NetTransportBase {
 #endif
         }
     }
-    double lastExceedWarn = 0;
-    // While a peer is still connecting (or just died) every queued packet fails with
-    // k_EResultIgnored/k_EResultNoConnection. Logging each one floods the player log;
-    // one line per second is enough to diagnose.
-    double lastSendFailWarn = 0;
     public void SendThroughSteamSocket(in HSteamNetConnection connection, ReadOnlySpan<byte> data, int sendFlag) {
-        SendThroughSteamSocketWithResult(connection, data, sendFlag);
-    }
-
-    EResult SendThroughSteamSocketWithResult(in HSteamNetConnection connection, ReadOnlySpan<byte> data, int sendFlag) {
-
-        byte[] data_copied = data.ToArray();
-
-        //Create an unmanaged array and get a pointer to it
-        GCHandle pinnedArray = GCHandle.Alloc(data_copied, GCHandleType.Pinned);
-        IntPtr pData = pinnedArray.AddrOfPinnedObject();
-
-        //Send to the target
-        EResult response;
-        try {
-        if (is_steamserver)
-            response = SteamGameServerNetworkingSockets.SendMessageToConnection(connection, pData, (uint)data_copied.Length, sendFlag, out long _);
-        else
-            response = SteamNetworkingSockets.SendMessageToConnection(connection, pData, (uint)data_copied.Length, sendFlag, out long _);
-        } finally { pinnedArray.Free(); }
-
-
-        if (response != EResult.k_EResultOK) {
-
-            if (response == EResult.k_EResultNoConnection && !log.verbose) {
-                return response;
-            }
-
-
-            var gfgfddfgdfg = connection.m_HSteamNetConnection;
-            var foundsteamid = connectionMapping.Values.FirstOrDefault(x=> x.connection.m_HSteamNetConnection == (gfgfddfgdfg));
-
-            string msgid_as_str = "";
-#if !(RELEASE && !PLAYTEST)
-            try {
-                var read = new NetDataReader(data_copied);
-                var msgid = read.GetByte();
-                msgid_as_str = Net.ByteMsgIdToName(msgid) + " :";
-            } catch (Exception e) { }
-#endif
-
-            if (foundsteamid != null) {
-                if (response == EResult.k_EResultLimitExceeded) {
-                    if (Time.realtimeSinceStartupAsDouble - lastExceedWarn > 30) {
-                        lastExceedWarn = Time.realtimeSinceStartupAsDouble;
-                        Plugin.Logger.LogError($"{this.GetType().Name}.Send: Could not send: {msgid_as_str}{response} {BetterToStringFromSteamID(foundsteamid.id)}");
-                    }
-                } else {
-                    if (Time.realtimeSinceStartupAsDouble - lastSendFailWarn > 1.0) {
-                        lastSendFailWarn = Time.realtimeSinceStartupAsDouble;
-#if TESTING
-                        Plugin.Logger.LogError($"{this.GetType().Name}.Send: Could not send: {msgid_as_str}{response} {BetterToStringFromSteamID(foundsteamid.id)} {new StackTrace()}");
-#else
-                        Plugin.Logger.LogError($"{this.GetType().Name}.Send: Could not send: {msgid_as_str}{response} {BetterToStringFromSteamID(foundsteamid.id)} (further identical failures suppressed for 1s)");
-#endif
-                    }
-                }
-            } else {
-                Plugin.Logger.LogError($"{this.GetType().Name}.Send: Could not send: {msgid_as_str}{response}  UNKNOWN CONNECTION {connection}");
-            }
-
+        foreach (var peer in connectionMapping.Values) {
+            if (peer.connection != connection) continue;
+            SubmitSend(peer, data, sendFlag);
+            return;
         }
-        return response;
     }
 
+    const int MaxReliableBytes = 2 * 1024 * 1024;
+    const int MaxReliableMessages = 256;
+    const int ReliableDrainMessages = 8;
+    const int ReliableDrainBytes = 256 * 1024;
+    const double ReliableDeadline = 10;
+    readonly List<SteamConnectionData> _sendPeers = new(4);
+    double _nextUnreliableWarning;
 
+    internal EResult SubmitSend(SteamConnectionData peer, ReadOnlySpan<byte> data, int flags) {
+        bool reliable = (flags & Steamworks.Constants.k_nSteamNetworkingSend_Reliable) != 0;
+        if (peer.reliableFailure != null) return EResult.k_EResultNoConnection;
+        if (reliable && peer.reliableSends.Count != 0) return EnqueueReliable(peer, data, flags);
+
+        // Steam copies the payload synchronously. Pin the caller's span and only
+        // copy when the reliable queue needs to own the bytes across frames.
+        EResult result = SendNative(peer.connection, data, flags);
+        if (result == EResult.k_EResultOK) return result;
+        if (reliable) {
+            if (result == EResult.k_EResultLimitExceeded) return EnqueueReliable(peer, data, flags);
+            MarkReliableFailure(peer, $"Steam reliable send failed ({result}).");
+        } else if (result != EResult.k_EResultNoConnection && Time.realtimeSinceStartupAsDouble >= _nextUnreliableWarning) {
+            _nextUnreliableWarning = Time.realtimeSinceStartupAsDouble + 1;
+            Plugin.Logger.LogWarning($"Steam unreliable send dropped for {peer.id}: {result}");
+        }
+        return result;
+    }
+
+    EResult EnqueueReliable(SteamConnectionData peer, ReadOnlySpan<byte> data, int flags, byte[] bytes = null) {
+        if (peer.reliableSends.Count == MaxReliableMessages || data.Length > MaxReliableBytes - peer.reliableBytes) {
+            MarkReliableFailure(peer, "Steam reliable send queue is full.");
+            return EResult.k_EResultLimitExceeded;
+        }
+        peer.reliableSends.Enqueue((bytes ?? data.ToArray(), flags, Time.realtimeSinceStartupAsDouble + ReliableDeadline));
+        peer.reliableBytes += data.Length;
+        return EResult.k_EResultOK;
+    }
+
+    static void MarkReliableFailure(SteamConnectionData peer, string reason) {
+        peer.reliableFailure = reason;
+        peer.reliableSends.Clear();
+        peer.reliableBytes = 0;
+    }
+
+    void DrainReliableSends() {
+        _sendPeers.Clear();
+        _sendPeers.AddRange(connectionMapping.Values);
+        foreach (var peer in _sendPeers) {
+            ulong steam = peer.id.m_SteamID;
+            if (!connectionMapping.TryGetValue(steam, out var current) || current != peer) continue;
+            int bytesSent = 0;
+            for (int i = 0; i < ReliableDrainMessages && peer.reliableSends.Count != 0; i++) {
+                var packet = peer.reliableSends.Peek();
+                if (Time.realtimeSinceStartupAsDouble >= packet.deadline) {
+                    MarkReliableFailure(peer, "Steam reliable send queue timed out.");
+                    break;
+                }
+                if (bytesSent != 0 && packet.data.Length > ReliableDrainBytes - bytesSent) break;
+
+                EResult result = SendNative(peer.connection, packet.data, packet.flags);
+                if (result == EResult.k_EResultLimitExceeded) break;
+                if (result != EResult.k_EResultOK) {
+                    MarkReliableFailure(peer, $"Queued Steam reliable send failed ({result}).");
+                    break;
+                }
+                peer.reliableSends.Dequeue();
+                peer.reliableBytes -= packet.data.Length;
+                bytesSent += packet.data.Length;
+            }
+
+            if (peer.reliableFailure == null) continue;
+            string reason = peer.reliableFailure;
+            SessionLog.Event("STEAM RELIABLE SEND FAILED", $"peer={steam} handle={peer.connection} reason={reason}");
+            Multiplayer.DoMultiplayerStatusMessageLog(reason);
+            if (Net.IsClient) {
+                SessionJoinLog.Failure(reason);
+                bool reconnect = LobbyHostTransfer.KeepLobbyForReconnect(steam);
+                if (!reconnect) RecordClientFailure();
+                RemoveSteamUser(steam);
+                if (reconnect) LobbyHostTransfer.ScheduleReconnect();
+                else Multiplayer.ShutdownNetwork();
+                break;
+            }
+            KickMember(peer.id, reason);
+            RemoveSteamUser(steam);
+            LobbyHostTransfer.OnReliablePeerFailure(steam, reason);
+            if (!ReferenceEquals(Net.Transport, this)) break;
+        }
+        _sendPeers.Clear();
+    }
+
+    EResult SendNative(HSteamNetConnection connection, byte[] bytes, int flags) =>
+        SendNative(connection, bytes.AsSpan(), flags);
+
+    // SendMessageToConnection copies synchronously, so the caller's span only
+    // has to stay pinned for this call. The queue path keeps its own byte[].
+    unsafe EResult SendNative(HSteamNetConnection connection, ReadOnlySpan<byte> bytes, int flags) {
+        if (bytes.Length == 0) {
+            return is_steamserver
+                ? SteamGameServerNetworkingSockets.SendMessageToConnection(connection, IntPtr.Zero, 0, flags, out _)
+                : SteamNetworkingSockets.SendMessageToConnection(connection, IntPtr.Zero, 0, flags, out _);
+        }
+        fixed (byte* p = &System.Runtime.InteropServices.MemoryMarshal.GetReference(bytes)) {
+            IntPtr data = (IntPtr)p;
+            return is_steamserver
+                ? SteamGameServerNetworkingSockets.SendMessageToConnection(connection, data, (uint)bytes.Length, flags, out _)
+                : SteamNetworkingSockets.SendMessageToConnection(connection, data, (uint)bytes.Length, flags, out _);
+        }
+    }
 
     public static string BetterToStringFromSteamID(CSteamID steamid) => BetterToStringFromSteamID(steamid.m_SteamID);
     public static string BetterToStringFromSteamID(ulong steamid) {
@@ -3131,7 +3275,14 @@ public class TransportSteamworks : NetTransportBase {
 
 
 
+#if FULLGAME
+    internal OwnerPipe.Host OwnerConnection { get; set; }
+#endif
     public void Server_SendTo(in int steam_sendFlags, in NetDataWriter writer, in knetid clientid) {
+#if FULLGAME
+        if (OwnerConnection?.Route(clientid, writer.AsReadOnlySpan(),
+            (steam_sendFlags & Steamworks.Constants.k_nSteamNetworkingSend_Reliable) != 0) == true) return;
+#endif
         if (SteamIDToClientIDDict.TryGet(clientid, out var user_steamid)) {
             SendThroughSteamSocket(user_steamid, writer.AsReadOnlySpan(), steam_sendFlags);
         } else {
@@ -3151,6 +3302,9 @@ public class TransportSteamworks : NetTransportBase {
 
 
     public void Server_SendTo(in DeliveryMethod delivery, in ReadOnlySpan<byte> data, in knetid clientid) {
+#if FULLGAME
+        if (OwnerConnection?.Route(clientid, data, OwnerPipe.IsReliable(delivery)) == true) return;
+#endif
         if (SteamIDToClientIDDict.TryGet(clientid, out var user_steamid) ) {
             SendThroughSteamSocket(user_steamid, data, delivery);
         } else {

@@ -989,13 +989,10 @@ public static class Body_get_canTakeNap_MultiplayerPatch {
     public static bool force = false;
     public static void Postfix(Body __instance, ref bool __result) {
         if (Net.IsRunning && !force) {
-            if (Multiplayer.rules.DisableSleep) {
+            if (!TrustPermissions.SleepAllowed(__instance))
                 __result = false;
-            }
-            if (Util.IsBodyLocal(__instance)) {
-            } else {
+            else if (!Util.IsBodyLocal(__instance))
                 __result = true;
-            }
         }
         force = false;
     }

@@ -994,7 +994,7 @@ return false;
 public static bool CheckIfEveryoneIsSleeping() {
 bool any = false;
 foreach (var item in ScavPlayer.BodyToPlayerDict) {
-if (!item.Key.alive) {
+if (!item.Key.alive || !TrustPermissions.SleepAllowed(item.Value)) {
 continue;
 }
 any = true;
@@ -1076,7 +1076,7 @@ locbody.rb.angularVelocity = 0;
 }
 
 
-if (!Util.IsInWorld() && Multiplayer.rules.AutoContinue) { // is in main menu and has the autocontinue rule
+if (!DedicatedServer.Active && !Util.IsInWorld() && Multiplayer.rules.AutoContinue) { // menu auto-start for existing hosts
 
 if (Net.IsServer) { // is server
 
@@ -1088,7 +1088,7 @@ ServerMain._ded_server_switch_counter = -100;
 
 var prs = PreRunScript.instance;
 if (prs) {
-if (!CharacterReadyGate.Blocked && !LobbyHostTransfer.PauseAutoContinue && !LobbyHostTransfer.HasRequest && !LobbyHostTransfer.Busy && !LobbyHostTransfer.AwaitingTransferredLoad) {
+if (!CharacterReadyGate.Blocked && !LobbyHostTransfer.PauseAutoContinue && !LobbyHostTransfer.HasRequest && !LobbyHostTransfer.Busy && !LobbyHostTransfer.AwaitingTransferredLoad && !LobbyHostTransfer.HoldLobbyAutoStart) {
 Multiplayer.DoMultiplayerStatusMessageLog(Lang.GetEN("autostarting_run"));
 prs.StartRun();
 }
@@ -1170,6 +1170,7 @@ HandleDedicatedServerUpdate();
 
 public static float _ded_server_switch_counter = 0;
 static void HandleDedicatedServerUpdate() {
+if (DedicatedServer.Active && DedicatedServer.Stopping) return;
 
 if (!Util.IsGeneratingWorld()) {
 ServerMain._ded_server_switch_counter += Time.unscaledDeltaTime;
@@ -1191,6 +1192,10 @@ var msg = $"Auto-exiting to main menu because everyone left the server.";
 Multiplayer.DoMultiplayerStatusMessageLog(msg);
 Chat.Server_ChatAnnouncement(msg);
 
+if (DedicatedServer.Active) {
+try { DedicatedServer.SaveCheckpoint(); }
+catch (Exception ex) { log.error($"Dedicated lobby return postponed: {ex.Message}"); return; }
+}
 PlayerCamera.main.ToMainMenu();
 return;
 } else if (
@@ -1202,6 +1207,10 @@ var msg = $"Auto-exiting to main menu because everyone died.";
 Multiplayer.DoMultiplayerStatusMessageLog(msg);
 Chat.Server_ChatAnnouncement(msg);
 
+if (DedicatedServer.Active) {
+try { DedicatedServer.SaveCheckpoint(); }
+catch (Exception ex) { log.error($"Dedicated lobby return postponed: {ex.Message}"); return; }
+}
 PlayerCamera.main.ToMainMenu();
 return;
 }
@@ -1257,13 +1266,9 @@ return true;
 }
 
 static void HandleSleepUpdate() {
-if (Multiplayer.rules.DisableSleep) {
-if (Util.IsInWoundView()) {
+if (!TrustPermissions.SleepAllowed(ScavPlayer.LocalPlayer) && Util.IsInWoundView()) {
 WoundView.view.sleepTip.tipName = Lang.Get("sleep_is_disabled");
 WoundView.view.sleepTip.tipDesc = Lang.Get("sleep_disabled_desc");
-}
-ClearTogetherSleepTimeScale();
-return;
 }
 
 // everyone asleep: vanilla together-sleep timescale (ignores DisableTimeManipulation)
@@ -1713,6 +1718,9 @@ RadiationLine_Update_MultiplayerPatch.timeGone = world.halfHeight - highest_plr.
 }
 
 if (can_autocontinue && Multiplayer.rules.AutoContinue) {
+#if FULLGAME
+if (DedicatedServer.Active && (DedicatedServer.Stopping || CharacterReadyGate.Blocked)) return;
+#endif
 
 //OG: WorldGeneration.ContinueRun
 
@@ -1785,6 +1793,7 @@ reader.Get(out knetid this_guy);
 
 if (Util.IsWorldGenerated() && ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var plr, out NetBody plrbody) && NetBody.TryGetNetBodyFromId(this_guy, out NetBody guybody) && plrbody != guybody) {
 
+if (!TrustPermissions.Permit(plr, guybody.plr, ConsentAction.Pickup)) return;
 if (
 plr.IsLocal ||
 (plr.body.conscious && guybody.IsPiggybackable() &&
@@ -1898,6 +1907,7 @@ reader.Get(out knetid this_guy);
 
 if (Util.IsWorldGenerated() && ScavPlayer.TryGetPlayerAndNetBodyFromClientId(clientId, out var plr, out NetBody plrbody) && NetBody.TryGetNetBodyFromId(this_guy, out NetBody nb2) && plrbody != nb2) {
 
+if (!TrustPermissions.Permit(plr, nb2.plr, ConsentAction.Pickup)) return;
 if (
 plrbody.carrying_person == null &&
 plr.body.conscious == true

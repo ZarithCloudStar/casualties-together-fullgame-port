@@ -28,6 +28,18 @@ internal static class MP3MultiLibrary {
     internal static bool SyncEnabled => Net.IsRunning && Multiplayer.rules.EnableMP3Sync;
     internal static bool Enabled => SyncEnabled && Multiplayer.rules.AllowClientMP3Sources;
     internal static readonly Dictionary<knetid, MP3LibrarySource> Sources = new();
+
+    internal static void Forget(knetid playerId) {
+        if (playerId.id == 0)
+            return;
+        if (Net.IsServer)
+            foreach (var stream in Sessions.Values.Where(s => s.Owner.Equals(playerId) || s.Requester.Equals(playerId)).ToArray())
+                Stop(stream.Item);
+        if (Sources.Remove(playerId)) {
+            Revision++;
+            if (Net.IsServer && Enabled) Broadcast(playerId);
+        }
+    }
     internal static List<MP3Track> LocalTracks = new();
     internal static int Revision;
     internal static string Folder => Path.Combine(Application.dataPath, "custommusic");
@@ -94,16 +106,17 @@ internal static class MP3MultiLibrary {
             Net.Client_Send(DeliveryMethod.ReliableOrdered, w);
         }
     }
-    internal static void Broadcast() {
+    internal static void Broadcast(knetid? departing = null) {
         if (!Enabled || !Net.IsServer) return;
         foreach (var p in ScavPlayer.ClientIdToPlayerDict.Values.ToArray()) {
+            if (departing.HasValue && p.playerId.Equals(departing.Value)) continue;
             if (!Sources.TryGetValue(p.playerId, out var source)) Sources[p.playerId] = source = new MP3LibrarySource { Owner = p.playerId };
             source.Name = p.playerName;
         }
         if (!Sources.ContainsKey((ushort)0)) Sources[(ushort)0] = new MP3LibrarySource { Owner = (ushort)0, Name = Lang.Get("mp3_host") };
         foreach (var id in Sources.Keys.Where(id => id.id != 0 && !ScavPlayer.ClientIdToPlayerDict.ContainsKey(id)).ToArray()) Sources.Remove(id);
         Revision++;
-        var targets = ServerMain.AllPlayersExceptHost.ToList();
+        var targets = ServerMain.AllPlayersExceptHost.Where(p => !departing.HasValue || !p.playerId.Equals(departing.Value)).ToList();
         // One bounded packet per owner also stays below Steam's reliable-message size limit.
         foreach (var s in Sources.Values.OrderBy(s => s.Owner.id)) {
             var w = Net.CreateWriter(NetmsgId.CLIENT_MP3Libraries);
@@ -212,7 +225,7 @@ internal static class MP3MultiLibrary {
     internal static void Stop(knetid id) {
         bool clientSource = Sessions.TryGetValue(id, out var previous) && previous.Owner.id != 0;
         Sessions.Remove(id);
-        if (NetObjectRegistry.TryGetSyncInfo(id, out var si)) {
+        if (NetObjectRegistry.TryGetSyncInfo(id, out var si) && si.go != null) {
             var streamer = si.go.GetComponent<MP3PlayerServerAudioStreamer>();
             if (streamer != null) streamer.StopMusic();
         }

@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "width": 1920,
+  "height": 1080,
+  "elements": [
+    {"id": "window", "type": "panel", "sprite": "uiBlock", "size": [630, 330], "children": [
+      {"id": "close", "type": "button", "pos": [275, 125], "size": [48, 48], "sprite": "uiBlockSmall", "text": "X", "expose": true},
+      {"id": "title", "type": "text", "pos": [0, 108], "size": [480, 44], "fontSize": 28, "align": "Center", "raycast": false, "expose": true},
+      {"id": "current", "type": "text", "pos": [0, 56], "size": [540, 40], "fontSize": 20, "align": "Center", "raycast": false, "expose": true},
+      {"id": "coop", "type": "button", "pos": [0, -10], "size": [450, 56], "sprite": "uiBlockSmall", "fontSize": 22, "expose": true},
+      {"id": "battle", "type": "button", "pos": [0, -86], "size": [450, 56], "sprite": "uiBlockSmall", "fontSize": 22, "expose": true}
+    ]}
+  ]
+}

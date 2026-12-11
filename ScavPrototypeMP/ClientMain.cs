@@ -445,6 +445,8 @@ public class ClientMain : MonoBehaviour {
 
             if (me != null ) {
                 target = target.GetPiggybackStackTop();
+                if (!TrustPermissions.Permit(me.plr, target.plr, ConsentAction.Pickup))
+                    return;
 
                 var my_up = me.CountPiggybackStackUp(); 
                 var down = target.CountPiggybackStackDown();
@@ -462,6 +464,8 @@ public class ClientMain : MonoBehaviour {
     internal static void _PLRINT_Carry(NetBody target) {
 
         var me = ScavPlayer.GetLocalNetBodyNullable();
+        if (me == null || target == null || !TrustPermissions.Permit(me.plr, target.plr, ConsentAction.Pickup))
+            return;
         
         if (Net.IsServer || target.StartPiggyback(me, true)) {
             target.SetNetIgnoreTime();
@@ -476,6 +480,43 @@ public class ClientMain : MonoBehaviour {
             InvButton_get_body_MultiplayerPatch.focused_body_position_smooth = Camera.main.WorldToScreenPoint(InvButton_get_body_MultiplayerPatch.focused_body.transform.position);
             PlayerCamera.main.radialOpen = true;
         }
+    }
+    internal static void _PLRINT_Wounds(NetBody target) {
+        Body actor = ScavPlayer.LocalPlayer?.body;
+        if (actor == null || target == null || target.body == null || PlayerCamera.main == null)
+            return;
+        if (Util.QuickRaycastInteractionCheck(actor.transform.position, target.body.transform.position, true))
+            PlayerCamera_ToggleWoundView_MultiplayerPatch.OpenSpecificBody(target.body);
+        else
+            PlayerCamera.main.DoAlert(Lang.Get("interact_obstructed"));
+    }
+    internal static bool CanOfferItem(NetBody target, Item item) =>
+        target != null && target.body != null && target.body.alive && item != null &&
+        (item.Stats.usable || item.Stats.wearable) && ItemCanBeUsedOnThisBody(item, target.body);
+
+    internal static bool _PLRINT_Feed(NetBody target, Item item) {
+        Body actor = ScavPlayer.LocalPlayer?.body;
+        if (actor == null || PlayerCamera.main == null || !CanOfferItem(target, item) ||
+            !TrustPermissions.Permit(actor, target.body, TrustPermissions.ForOfferedItem(item)))
+            return false;
+
+        Body recipient = target.body;
+        if (MedicalSync.IsRefusingHelp(recipient) && !item.Stats.ignoreDepression) {
+            PlayerCamera.main.DoAlert(Lang.Get("deny_refuse"));
+            return true;
+        }
+
+        if (ItemSync.TryGetSyncInfo(item, out SyncInfo si)) {
+            si.SetIgnoreTimeForRoundTrip();
+            Multiplayer.Client_SendSimpleMessageToServer((byte)NetmsgId.SERVER_RequestUseItem, si.syncId, target.netId, true);
+        }
+        if (TrustPermissions.AskBeforeOffer(ScavPlayer.LocalPlayer, target.plr, TrustPermissions.ForOfferedItem(item))) {
+            PlayerCamera.main.DoAlert(string.Format(Lang.Get("plrint_feeditem_offered"), target.bodyName,
+                PlayerCamera.ItemHoverDescription(item).Item1));
+        } else if (Net.IsClient) {
+            ItemSync.BetterUseItem(recipient, item);
+        }
+        return true;
     }
     internal static void _PLRINT_GiveItem(NetBody target, Item item) {
         if (item != null && item.TryGetSyncInfo(out var si)) {
@@ -772,7 +813,7 @@ public class ClientMain : MonoBehaviour {
             if (block.damage == WorldGeneration_SetBlock_MultiplayerPatch.ChangedBlockInfo.BlockBroke && previous != 0 && previous < tiles.Length) {
                 // Play the native break once after the host commits it, with loot kept on the host.
                 BlockDamageAuthority.RemoveDamage(world, pos);
-                world.DamageBlock(pos, world.GetBlockInfo(previous).health, true, false, true);
+                MiningImpactAudio.ConfirmBreak(world, pos, previous);
                 continue;
             }
             if (previous != block.block || block.block == 0)

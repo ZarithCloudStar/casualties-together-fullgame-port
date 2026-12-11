@@ -41,6 +41,7 @@ internal static class DeferredPlayerSaveRestore {
         pendingRestores++;
         bool finished = false;
         bool slotRestored = false, restoreFailed = false;
+        var fresh = new List<ScavPlayer>();
         Action finish = () => finished = true;
         WorldMP.OnWorldgenFinish += finish;
         try {
@@ -78,7 +79,11 @@ internal static class DeferredPlayerSaveRestore {
                     waiting.Remove(player); // one attempt: never duplicate items after a partial failure
                     try {
                         string path = Path.Combine(folder, player.GetPersistentId(), "save.sv");
-                        if (!File.Exists(path)) { log.warn($"LOAD: player save missing player={player.playerName} path={path}"); continue; }
+                        if (!File.Exists(path)) {
+                            log.warn($"LOAD: player save missing player={player.playerName} path={path}");
+                            fresh.Add(player);
+                            continue;
+                        }
                         if (player.ServerPlayerState != null && player.ServerPlayerState.loaded_save) {
                             PlayerPlacementCheckpoint.TryApply(player);
                             log.l($"LOAD: player already restored player={player.playerName}");
@@ -124,6 +129,13 @@ internal static class DeferredPlayerSaveRestore {
             if (Current(world, session)) RecipeProgress.FinishRestore();
         } finally {
             WorldMP.OnWorldgenFinish -= finish; pendingRestores--;
+            if (Current(world, session)) {
+                foreach (var player in fresh) {
+                    if (player == null || player.body == null) continue;
+                    StartChallenges.Initialize(player.body, player);
+                    if (player.netBody != null) MedicalSync.Server_QueueSendCharacterHealth(player.netBody, true);
+                }
+            }
             SaveSlots.LoadCompleted(slotRestored);
         }
     }

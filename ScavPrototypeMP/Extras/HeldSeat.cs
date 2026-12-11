@@ -43,7 +43,8 @@ internal static class HeldSeat
 	{
 		if (item == null || !Net.IsRunning)
 			return;
-		if (item.transform.parent != null)
+		bool wasParented = item.transform.parent != null;
+		if (wasParented)
 		{
 			item.transform.SetParent(null);
 			item.transform.localScale = Vector3.one;
@@ -51,6 +52,8 @@ internal static class HeldSeat
 		if (item.TryGetComponent(out Wearable wear))
 			wear.ClearSprites();
 		Release(item);
+		if (wasParented)
+			DropPhysicsGuard.Released(item, "HeldSeat.Detach", true);
 	}
 
 	// a drop leaves the parent null while quiet still has the colliders off.

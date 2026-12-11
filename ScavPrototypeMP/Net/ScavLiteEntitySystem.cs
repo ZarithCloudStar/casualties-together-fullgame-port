@@ -787,7 +787,9 @@ public class SyncBody : PredictableEntityLogic {
 
         }
 
-        readingRagdollData = !Net.IsServer && IsSyncGroupEnabled(SyncGroup.SyncGroup3) && !nb.body.standing && !nb.IsPiggybacking();
+        // The carry flag can arrive before the client can resolve the carrier.
+        readingRagdollData = !Net.IsServer && IsSyncGroupEnabled(SyncGroup.SyncGroup3) &&
+            !body.standing && !_isPiggyback.Value && !nb.IsPiggybacking();
         if (readingRagdollData) {
             ReadRagdollData();
         }
@@ -912,6 +914,7 @@ public class SyncInfo : PredictableEntityLogic {
 
 #if FULLGAME
     public SyncVar<int> checkpointKey;
+    public SyncVar<byte> lifepodPump;
 #endif
     public readonly SyncString resourceId = new();
 
@@ -1056,7 +1059,10 @@ public class SyncInfo : PredictableEntityLogic {
 #if FULLGAME
         if (WorldSnapshotTransfer.BlockClientObjects) return false;
         WorldSnapshotTransfer.Adopt(this);
-        if (Net.IsClient && go != null) WorldSnapshotTransfer.MarkNetworkInstance(go, checkpointKey.Value);
+        if (Net.IsClient && go != null) {
+            WorldSnapshotTransfer.MarkNetworkInstance(go, checkpointKey.Value);
+            ApplyLifepodPump(go);
+        }
 #endif
         // the slot mesh can still be registered after go was cleared. returning here
         // used to leave go null, so the container byte and the destroy never touched it.
@@ -1267,6 +1273,9 @@ public class SyncInfo : PredictableEntityLogic {
         if (isBackground) {
             instantiatedObject.transform.SetParent(WorldGeneration.world.worldGrid.transform);
         }
+#if FULLGAME
+        if (Net.IsClient) ApplyLifepodPump(instantiatedObject);
+#endif
         // client prefab brings the crate's baked loot. the host sends those items on their own.
         if (!Net.IsServer)
             FixContainerBroke.Strip(instantiatedObject, true);
@@ -1285,6 +1294,11 @@ public class SyncInfo : PredictableEntityLogic {
         r.BindOnChange(this, ref _position, (e) => { NotePositionSync(); }, BindOnChangeFlags.ExecuteOnSync);
         r.BindOnChange(this, ref _rotation, (e) => { NotePoseSync(); }, BindOnChangeFlags.ExecuteOnSync);
         r.BindOnChange(this, ref _scale, (e) => { OnTransformUpdate(); }, BindOnChangeFlags.ExecuteOnSync);
+#if FULLGAME
+        r.BindOnChange(this, ref lifepodPump, _ => {
+            if (Net.IsClient && go != null) ApplyLifepodPump(go);
+        }, BindOnChangeFlags.ExecuteOnSync);
+#endif
     }
 
     private void OnTransformUpdate() {
@@ -1293,7 +1307,7 @@ public class SyncInfo : PredictableEntityLogic {
 
 
     // go was cleared but the tracker is still on the fruit in the slot.
-    void RebindMesh() {
+    internal void RebindMesh() {
         if (go != null || HasLostObject)
             return;
         if (tracker != null && tracker.gameObject != null && ReferenceEquals(tracker.syncInfo, this)) {
@@ -1844,10 +1858,15 @@ public class SyncInfo : PredictableEntityLogic {
             }
             FloatAngle rot = go.transform.rotation.eulerAngles.z;
             rot.Normalize();
+            // WriteObjectIntoPacket rounds to whole degrees. Compare the value
+            // that will actually be written, or every sub-degree sample is dirty.
+            rot.Degrees = Mathf.Round(rot.Degrees);
             if (!rot.Equals(_rotation.Value)) {
                 return true;
             }
             Vector2 scale = go.transform.localScale;
+            scale.x = Mathf.Round(scale.x * 100f) * 0.01f;
+            scale.y = Mathf.Round(scale.y * 100f) * 0.01f;
             Vector2 sent = _scale.Value;
             if (scale.x != sent.x || scale.y != sent.y) {
                 return true;
@@ -1874,10 +1893,27 @@ public class SyncInfo : PredictableEntityLogic {
         return false;
     }
 
+#if FULLGAME
+    GameObject pumpStateRoot;
+    byte pumpStateApplied;
+
+    void ApplyLifepodPump(GameObject root) {
+        byte state = lifepodPump.Value;
+        if (state == LifepodPumpSync.Unspecified || (pumpStateRoot == root && pumpStateApplied == state)) return;
+        pumpStateRoot = root;
+        pumpStateApplied = state;
+        LifepodPumpSync.Apply(root, state == LifepodPumpSync.Present);
+    }
+#endif
+
     internal void WriteObjectIntoPacket() {
         EnsureParts();
 #if FULLGAME
         checkpointKey.Value = go != null ? (go.GetComponent<WorldSnapshotRestored>()?.networkKey ?? 0) : 0;
+        if (_buildLive && _build != null && _build.id != null &&
+            _build.id.StartsWith(BuildingEntity_Start_MultiplayerPatch.identified_bg_prefix, StringComparison.Ordinal) &&
+            _build.id.IndexOf("Lifepod", StringComparison.OrdinalIgnoreCase) >= 0)
+            lifepodPump.Value = LifepodPumpSync.HasPump(go) ? LifepodPumpSync.Present : LifepodPumpSync.Absent;
 #endif
         FixSyringeHold.Begin(this, out var syringe);
 
@@ -2003,6 +2039,8 @@ public class SyncInfo : PredictableEntityLogic {
 
             if (b.TryGetComponent(out CorpseScript corpse)) {
                 specialdata1.Value = corpse.GetOrAddComponent<CorpseScriptMultiplayerRewrite>().corpseSpriteIndex;
+            } else if (b.TryGetComponent(out StalactiteDropper drop)) {
+                specialdata1.Value = (byte)StalactiteMultiplayer.ReadRelease(drop);
             } else if (b.TryGetComponent(out SpikeStabberScript spike)) {
                 specialdata1.Value = spike.activated.ToByte();
                 if (spike.activated && specialdata2.Value == 0f)
@@ -2304,6 +2342,8 @@ public class SyncInfo : PredictableEntityLogic {
         var currentAngle = go.transform.rotation.eulerAngles.z;
         var scale = _scale.Value;
         var isRigid = go.TryGetComponent(out Rigidbody2D rb);
+        if (Net.IsClient && isRigid && specialdata1.Value != 0 && go.TryGetComponent(out StalactiteDropper drop))
+            StalactiteMultiplayer.ApplyRemote(drop, rb, (StalactiteMultiplayer.ReleaseState)specialdata1.Value);
 
         if (scale.x != trans.localScale.x || scale.y != trans.localScale.y) {
             var newscale = new Vector3(scale.x, scale.y, trans.localScale.z);
@@ -2426,6 +2466,10 @@ public class SyncInfo : PredictableEntityLogic {
             if (shouldApplyAng) {
                 trans.rotation = Quaternion.Euler(0, 0, angle);
                 shouldApplyAng = false;
+#if FULLGAME
+                if (Net.IsClient && resourceId.Value is LayerBuildingStream.TurretId or LayerBuildingStream.SlimTurretId)
+                    CeilingTurretHostSim.ReapplyClientAim(go);
+#endif
             }
         }
     }
@@ -2606,8 +2650,11 @@ public class SyncInfo : PredictableEntityLogic {
     private bool FreshDropIsLive => _freshLive && _fresh != null && _fresh.timeLeft > 0f
         && (_fresh.forceOn || _fresh.transform.parent == null);
 
+    internal bool HasPublishedFreshDrop { get; private set; }
+
     private void WriteFreshDrop() {
         bool live = FreshDropIsLive;
+        if (live) HasPublishedFreshDrop = true;
         freshitemdrop.Value = live;
         freshDropTenths.Value = live ? (byte)Mathf.Clamp(Mathf.CeilToInt(_fresh.timeLeft * 10f), 1, 100) : (byte)0;
     }
@@ -2723,6 +2770,8 @@ public class SyncInfo : PredictableEntityLogic {
         {
             if (item.TryGetComponent(out GunScript gun)) {
                 gun.racked = gun_racked;
+                if (Net.IsClient && Util.IsBodyLocal(gun.GetComponentInParent<Body>()))
+                    gun.lastRacked = gun.racked; // An authoritative correction is not an input edge for the owner.
                 gun.safe = gun_safe;
                 gun.hasMag = gun_hasMag;
                 gun.roundInChamber = gun_roundInChamber ? (gun_roundInChamber_is_casing ? RoundInChamber.Casing : RoundInChamber.Round) : RoundInChamber.None;

@@ -190,6 +190,13 @@ namespace Together.UI.TeammateList {
                 return;
             }
             if (current.type == EventType.MouseDown && current.button == 1) {
+#if FULLGAME
+                if (P6.P6Screens.OwnsInput) {
+                    if (_panel.Contains(current.mousePosition))
+                        current.Use();
+                    return;
+                }
+#endif
                 RightClick(current);
                 return;
             }
@@ -220,6 +227,12 @@ namespace Together.UI.TeammateList {
             float num8 = ((float)Screen.height - num6) * 0.5f;
             _panel = new Rect(num7, num8, num3, num6);
             if (num2 > 1 && scroll && (_panel).Contains(current.mousePosition)) {
+#if FULLGAME
+                if (P6.P6Screens.OwnsInput) {
+                    current.Use();
+                    return;
+                }
+#endif
                 if (current.delta.y > 0f) {
                     _page++;
                 } else if (current.delta.y < 0f) {
@@ -353,6 +366,10 @@ namespace Together.UI.TeammateList {
         }
 
         private void OpenAt(int index) {
+#if FULLGAME
+            if (P6.P6Screens.OwnsInput)
+                return;
+#endif
             if ((uint)index >= (uint)_slots.Count) {
                 return;
             }

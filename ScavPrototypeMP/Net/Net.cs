@@ -175,7 +175,8 @@ public bool HasPing => pingMs >= 0;
     public List<ulong> steamfriends = new();
 
     public bool IsJoinable() {
-        return !enforcemodlist_locked && !midjoin_lock_active && Multiplayer.FULL_VERSION_TAG == this.version;
+        return !enforcemodlist_locked && Multiplayer.FULL_VERSION_TAG == this.version &&
+            (!midjoin_lock_active || LobbyHostTransfer.CanRejoinLobby(steam_lobby_info));
     }
 
     public void Deserialize(NetDataReader reader) {
@@ -253,6 +254,13 @@ public static class Net {
         }
 
         try {
+            // The manager still owns this exact NetPlayer. Unity's ScavPlayer
+            // may not have published itself yet, or may be awaiting destruction.
+            if (ScavPlayer.TryGetPlayerFromClientId(player.Id, out var current) && current != null &&
+                ReferenceEquals(current.BasePlayer?.serverNetPlayer, player))
+                current.SaveDisconnectState();
+            PlayerSessionState.Forget(player.Id);
+            log.l($"[session] cleared id={player.Id} before LES removal");
             manager.RemovePlayer(player);
         } finally {
             removingServerPlayers.Remove(player);
@@ -415,7 +423,7 @@ public static class Net {
     }
 
     // THIS DOES NOT CHECK THE BAN LIST  !!! BAN LIST IS CHECKED BY THE TRANSPORT, NEAR THIS VALIDATION
-    internal static bool ValidateNewClientHandshake(NetDataReader reader, bool should_validate_name, bool privileged_user, out Multiplayer.IntroductionPlayerInfo userInfo, out string reject_reason) {
+    internal static bool ValidateNewClientHandshake(NetDataReader reader, bool should_validate_name, bool privileged_user, out Multiplayer.IntroductionPlayerInfo userInfo, out string reject_reason, ulong authenticatedSteamId = 0) {
         reject_reason = "The server doesn't like you ig.";
         userInfo = new();
         userInfo.userName = "?????????????????????";
@@ -474,7 +482,7 @@ public static class Net {
                 }
 
                     string reject_reason2 = null;
-                if (!Multiplayer.AdditionalApprovalCheck(ref reader, userInfo.userName, ref reject_reason2)) {
+                if (!Multiplayer.AdditionalApprovalCheck(ref reader, userInfo.userName, ref reject_reason2, LobbyHostTransfer.CanReturnAfterTransfer(authenticatedSteamId))) {
                     reject_reason = (reject_reason2);
                     return false;
                 }
@@ -504,6 +512,7 @@ public static class Net {
 
         SessionJoinLog.Reset();
         SessionLog.Mark("network shutdown/reset");
+        Chat.ResetSessionHistory();
         RecipeProgress.ResetNetwork();
         SkillSync.Reset();
 #if FULLGAME
@@ -583,6 +592,8 @@ public static class Net {
     }
     internal static void TransportCreated(NetType ntype, bool save_name = true) {
 #if FULLGAME
+        if (Util.GameIsFull() && ntype == NetType.DedicatedServer && !DedicatedServer.Active)
+            throw new InvalidOperationException("Start Fullgame dedicated hosting in its own --mp-dedicated process.");
         if (Util.GameIsFull()) { ClientStartupMessages.Reset(); JoinModNotice.Reset(); }
 #endif
         Plugin.SkipMainMenuIntro();
@@ -605,7 +616,7 @@ public static class Net {
         }
 
         if (IsServer) {
-            PlayerPrefs.SetString("KrokoshaMultiplayer_LastMyLobbyName", MyServerInfo.name);
+            if (!DedicatedServer.Active) PlayerPrefs.SetString("KrokoshaMultiplayer_LastMyLobbyName", MyServerInfo.name);
 
             ServerMain._RegisterServerReceivers();
         }

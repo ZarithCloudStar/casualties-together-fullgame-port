@@ -19,6 +19,11 @@ internal static class FriendThrow {
 
     static readonly Dictionary<ushort, float> NextThrow = new Dictionary<ushort, float>();
     static readonly Dictionary<ushort, float> LooseUntil = new Dictionary<ushort, float>();
+
+    internal static void Forget(ushort playerId) {
+        NextThrow.Remove(playerId);
+        LooseUntil.Remove(playerId);
+    }
     static bool _registered;
     static int _throwFrame = -1;
 
@@ -40,6 +45,8 @@ internal static class FriendThrow {
             return;
 
         _throwFrame = Time.frameCount;
+        if (!TrustPermissions.Permit(self.plr, victim.plr, ConsentAction.Throw))
+            return;
         float aim = AimDegrees(self.body);
         if (Net.IsClient && !Net.IsServer) {
             if (!Reserve(ThrowerId(self)))
@@ -113,6 +120,8 @@ internal static class FriendThrow {
         if (!Multiplayer.rules.ThrowFriends)
             return;
         if (!Held(self, out NetBody carried) || carried != victim)
+            return;
+        if (!TrustPermissions.Permit(self.plr, victim.plr, ConsentAction.Throw))
             return;
         if (!Reserve(ThrowerId(self)))
             return;
